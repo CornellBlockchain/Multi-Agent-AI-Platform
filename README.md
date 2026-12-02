@@ -33,7 +33,7 @@ Multi-Agent AI answers questions that need both research and hands-on work. An L
 
 A 53-second product video of a real demo run: the question being read and split, both agents working live, the computed results, the run statistics, and the cited answer.
 
-**[▶ Watch the demo video](docs/assets/multi-agent-ai-promo.mp4)**
+**[▶ Watch the demo video](video/multi-agent-ai-promo.mp4)**
 
 Group-photo backdrops for projectors: [16:9 (3840×2160)](docs/assets/backdrop/backdrop-16x9-3840x2160.png) · [16:10 (2560×1600)](docs/assets/backdrop/backdrop-16x10-2560x1600.png)
 
@@ -120,7 +120,8 @@ sandbox/            isolated Python and C++ execution
 shared/             contracts and helpers shared by every service
 deploy/             Akash deployment
 scripts/            setup, smoke test and the scripted LLM
-docs/               presentation guide, demo video, projector backdrops, README images
+docs/               presentation guide, projector backdrops, README images
+video/              the demo video
 ```
 
 ## Contributors

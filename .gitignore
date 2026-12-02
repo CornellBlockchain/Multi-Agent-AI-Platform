@@ -16,3 +16,8 @@ __pycache__/
 # IDE and operating system files
 .vscode/
 .DS_Store
+
+# The video project (Remotion source, captures, audio, renders) stays local.
+# Only the final demo video is tracked.
+/video/*
+!/video/multi-agent-ai-promo.mp4
