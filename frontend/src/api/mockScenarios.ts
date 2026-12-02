@@ -6,19 +6,26 @@
  * from the real backend. All content here is canned demo data.
  */
 import type { AgentName, AgentResult, Artifact, RunState, Source, ToolEvent } from "../types";
+import demo from "./demoContent.json";
 
 export type ScenarioId = "completed" | "partial" | "failed" | "planning-failed" | "disconnect";
 
 export const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
   { id: "completed", label: "Completed", hint: "Both agents succeed and the answer is synthesized." },
-  { id: "partial", label: "Partial", hint: "The developer agent fails; research findings are kept." },
-  { id: "failed", label: "Failed", hint: "Both agents fail, so no answer is generated." },
+  { id: "partial", label: "Partial", hint: "The developer agent stops mid-run; research findings are kept." },
+  { id: "failed", label: "Failed", hint: "Both agents fail (Gemini quota), so no answer is generated." },
   { id: "planning-failed", label: "Planning fails", hint: "Gemini planning fails before any agent starts." },
   { id: "disconnect", label: "Connection drops", hint: "Polling fails for a few seconds mid-run, then recovers." },
 ];
 
+/**
+ * The demo question (README "Meeting 4"). It is designed so every dashboard
+ * section fills with practical results using only tools that need no extra
+ * keys: course notes, Wikipedia, arXiv and its PDFs, C++ and Python in the
+ * sandbox, the DuckDB GitHub snapshot and the browser.
+ */
 export const EXAMPLE_QUESTION =
-  "How do approximate nearest-neighbor search algorithms work, and which open-source libraries implement them well?";
+  "I'm adding semantic search over 1 million text embeddings to a student project. Why can't a normal B-tree index find nearest neighbours, how does HNSW solve it, and should I use FAISS or pgvector? Use the HNSW paper and our course notes, time an exact brute-force search in C++ at a few sizes, estimate in Python the memory for 1 million 768-dimension embeddings with an HNSW index, compare FAISS, pgvector, Milvus, Qdrant and Chroma on GitHub, and show pgvector's setup from its README.";
 
 export interface Step {
   at: number;
@@ -35,128 +42,30 @@ export interface Script {
 // Canned content
 // ---------------------------------------------------------------------------
 
-const PLAN = {
-  research:
-    "Explain how approximate nearest-neighbor (ANN) search works: the main index families (graph-based such as HNSW, quantization such as IVF-PQ, tree and hashing methods), the recall/latency trade-off, and the papers that introduced them. Cite encyclopedic background, primary papers, and the course notes.",
-  developer:
-    "Find the most widely used open-source ANN libraries on GitHub, inspect how one graph-based library builds and queries its index, and run a small Python benchmark that measures recall@10 against exact search. Report repository links, the inspected file paths, and the measured results.",
-};
+// Generated from real tool output and scripts/fake_gemini.py (see demoContent.json).
+const PLAN = demo.PLAN;
+const RESEARCH_SOURCES: Source[] = demo.RESEARCH_SOURCES;
+const DEVELOPER_SOURCES: Source[] = demo.DEVELOPER_SOURCES;
+const RESEARCH_ARTIFACTS: Artifact[] = demo.RESEARCH_ARTIFACTS;
+const DEVELOPER_ARTIFACTS: Artifact[] = demo.DEVELOPER_ARTIFACTS;
+const FINAL_ANSWER = demo.FINAL_ANSWER;
 
-const RESEARCH_SOURCES: Source[] = [
-  { title: "Nearest neighbor search — Wikipedia", url: "https://en.wikipedia.org/wiki/Nearest_neighbor_search" },
-  { title: "Hierarchical navigable small world — Wikipedia", url: "https://en.wikipedia.org/wiki/Hierarchical_navigable_small_world" },
-  {
-    title: "Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs (Malkov & Yashunin)",
-    url: "https://arxiv.org/abs/1603.09320",
-  },
-  { title: "Billion-scale similarity search with GPUs (Johnson, Douze & Jégou)", url: "https://arxiv.org/abs/1702.08734" },
-  { title: "Course notes — Lecture 14: Vector indexes (local document)", url: null },
-];
+const PARTIAL_ANSWER = `**Partial answer.** The developer agent stopped before it reported, so there are no measured timings, memory estimate or GitHub comparison; this answer uses the research findings only.
 
-const DEVELOPER_SOURCES: Source[] = [
-  { title: "facebookresearch/faiss", url: "https://github.com/facebookresearch/faiss" },
-  { title: "nmslib/hnswlib", url: "https://github.com/nmslib/hnswlib" },
-  { title: "spotify/annoy", url: "https://github.com/spotify/annoy" },
-  { title: "hnswlib/hnswalg.h", url: "https://github.com/nmslib/hnswlib/blob/master/hnswlib/hnswalg.h" },
-];
+**Recommendation:** you need a vector index such as HNSW for nearest-neighbour search over embeddings; a B-tree cannot provide it. Re-run the question to get the FAISS vs pgvector comparison.
 
-const RESEARCH_ARTIFACTS: Artifact[] = [
-  {
-    name: "HNSW paper — extracted passages",
-    content: [
-      "p. 1 — Abstract",
-      "  The approach is based on a multi-layer structure of proximity graphs; the upper",
-      "  layers are sparse and act as an express lane for coarse routing.",
-      "",
-      "p. 4 — Search algorithm",
-      "  Greedy search starts from the top layer and descends, using the closest element",
-      "  found at one layer as the entry point for the next.",
-      "",
-      "p. 5 — Construction parameters",
-      "  M controls the number of bi-directional links per element; efConstruction controls",
-      "  the size of the dynamic candidate list during insertion.",
-      "",
-      "p. 9 — Evaluation",
-      "  Recall is tuned at query time through ef: larger values trade latency for recall.",
-    ].join("\n"),
-  },
-  {
-    name: "Course notes — matching passage",
-    content:
-      "Lecture 14, §3: Exact k-NN is linear in the dataset size. ANN indexes give up a guarantee of exactness in exchange for sub-linear query time; quality is reported as recall@k against exact search.",
-  },
-];
+### Why a B-tree cannot find nearest neighbours
 
-const DEVELOPER_ARTIFACTS: Artifact[] = [
-  {
-    name: "recall_benchmark.py",
-    content: `import time
-import numpy as np
-import hnswlib
+A B-tree keeps keys in order, which makes exact lookups and range queries fast [S1]. Embeddings have no single order that keeps close vectors together, so a B-tree cannot narrow a nearest-neighbour search.
 
-rng = np.random.default_rng(42)
-data = rng.standard_normal((20_000, 64)).astype("float32")
-queries = rng.standard_normal((200, 64)).astype("float32")
+### How HNSW solves it
 
-# Exact ground truth (brute force)
-d2 = ((queries[:, None, :] - data[None, :, :]) ** 2).sum(-1)
-truth = np.argsort(d2, axis=1)[:, :10]
+HNSW builds a multi-layer structure of proximity graphs; a search starts on the sparse top layer and greedily descends, which gives logarithmic search complexity [S4][S2]. Later work studies how to merge HNSW graphs [S5].
 
-index = hnswlib.Index(space="l2", dim=64)
-index.init_index(max_elements=len(data), M=16, ef_construction=200)
-index.add_items(data)
+### Next steps
 
-for ef in (16, 64, 256):
-    index.set_ef(ef)
-    t0 = time.perf_counter()
-    labels, _ = index.knn_query(queries, k=10)
-    ms = (time.perf_counter() - t0) * 1000 / len(queries)
-    recall = np.mean([len(set(l) & set(t)) / 10 for l, t in zip(labels, truth)])
-    print(f"ef={ef:<4} recall@10={recall:.3f}  {ms:.3f} ms/query")`,
-  },
-  {
-    name: "Benchmark output (stdout)",
-    content: ["ef=16   recall@10=0.712  0.041 ms/query", "ef=64   recall@10=0.931  0.118 ms/query", "ef=256  recall@10=0.994  0.392 ms/query", "", "exit status 0"].join("\n"),
-  },
-  {
-    name: "DuckDB — recall by setting",
-    content: [
-      "ef   | recall_at_10 | ms_per_query",
-      "-----+--------------+-------------",
-      "16   | 0.712        | 0.041",
-      "64   | 0.931        | 0.118",
-      "256  | 0.994        | 0.392",
-    ].join("\n"),
-  },
-];
-
-const FINAL_ANSWER = `Approximate nearest-neighbor (ANN) search gives up the guarantee of an exact answer in exchange for sub-linear query time, and reports quality as **recall@k** against exact search ([Nearest neighbor search](https://en.wikipedia.org/wiki/Nearest_neighbor_search); course notes, Lecture 14).
-
-## How the main approaches work
-
-- **Graph-based indexes (HNSW).** Points are linked into layered proximity graphs. A query starts on the sparse top layer and greedily descends, using the best point found at each layer as the entry to the next. \`M\` sets links per node; \`ef\` sets how many candidates are explored, trading latency for recall ([Malkov & Yashunin](https://arxiv.org/abs/1603.09320)).
-- **Quantization and inverted files (IVF-PQ).** Vectors are clustered and compressed into short codes, so only a few clusters are scanned and distances are estimated from the codes. This is the approach FAISS scales to billions of vectors on GPUs ([Johnson et al.](https://arxiv.org/abs/1702.08734)).
-- **Trees and hashing.** Random-projection trees (Annoy) and locality-sensitive hashing partition the space; they are simple and memory-light but usually need more probes for the same recall.
-
-## Libraries worth using
-
-| Library | Approach | Good fit |
-| --- | --- | --- |
-| [FAISS](https://github.com/facebookresearch/faiss) | IVF, PQ, HNSW, GPU | Large collections, compression |
-| [hnswlib](https://github.com/nmslib/hnswlib) | HNSW | Fast in-memory search, simple API |
-| [Annoy](https://github.com/spotify/annoy) | Random-projection trees | Read-only, memory-mapped indexes |
-
-The developer agent inspected \`hnswlib/hnswalg.h\` and ran a 20,000-vector benchmark: recall@10 rose from 0.712 at \`ef=16\` to 0.994 at \`ef=256\`, while query time grew from 0.041 to 0.392 ms. That matches the paper's description of \`ef\` as the recall/latency dial.`;
-
-const PARTIAL_ANSWER = `**Partial answer.** The developer agent did not finish, so this answer covers the research findings only; no benchmark was run.
-
-Approximate nearest-neighbor (ANN) search gives up exactness for sub-linear query time and is measured by **recall@k** against exact search ([Nearest neighbor search](https://en.wikipedia.org/wiki/Nearest_neighbor_search)).
-
-- **Graph-based (HNSW):** layered proximity graphs searched greedily from a sparse top layer; \`ef\` trades latency for recall ([Malkov & Yashunin](https://arxiv.org/abs/1603.09320)).
-- **Quantization (IVF-PQ):** clusters plus compressed codes, scanned selectively; the basis of FAISS at billion scale ([Johnson et al.](https://arxiv.org/abs/1702.08734)).
-- **Trees and hashing:** simpler partitioning schemes that typically need more probes for the same recall.
-
-The developer agent found [FAISS](https://github.com/facebookresearch/faiss), [hnswlib](https://github.com/nmslib/hnswlib), and [Annoy](https://github.com/spotify/annoy) before it stopped, but it did not complete a code inspection or measurement, so no performance comparison is given.`;
+1. Re-run the question once the developer agent is back (\`docker compose start developer\`).
+2. Read the HNSW paper's search algorithm section in the extracted PDF text [S6].`;
 
 // ---------------------------------------------------------------------------
 // Script builder
@@ -265,27 +174,26 @@ class ScriptBuilder {
 const P = 1800; // planning time before agents start
 
 function researchHappyPath(b: ScriptBuilder) {
-  b.tool("research", "wikipedia", P + 300, "Searching Wikipedia for nearest neighbor search", { at: P + 1900, ok: true, message: "Found 2 pages" })
-    .tool("research", "paper_search", P + 2100, "Searching arXiv for ANN graph and quantization indexes", { at: P + 4400, ok: true, message: "Found 4 papers" })
-    .tool("research", "course_notes", P + 4600, "Searching course notes for vector indexes", { at: P + 5500, ok: true, message: "Found 1 matching passage" }, { terminalFirst: true })
-    .tool("research", "pdf_extraction", P + 5700, "Extracting text from the HNSW paper (arXiv:1603.09320)", { at: P + 8200, ok: true, message: "Extracted 4 passages from 13 pages" }, { callbackMissed: true });
+  b.tool("research", "course_notes_search", P + 300, "Searching course notes", { at: P + 800, ok: true, message: "Found 1 matching passages" }, { terminalFirst: true })
+    .tool("research", "wikipedia", P + 300, "Searching Wikipedia", { at: P + 1200, ok: true, message: "Found 2 Wikipedia pages." })
+    .tool("research", "paper_search", P + 300, "Searching arXiv", { at: P + 2100, ok: true, message: "Found 2 papers." })
+    .tool("research", "pdf_extraction", P + 3700, "Downloading and reading PDF", { at: P + 6300, ok: true, message: "Extracted text from 13 pages." }, { callbackMissed: true });
 }
 
-function developerOpening(b: ScriptBuilder) {
-  b.tool("developer", "github_search", P + 500, "Searching GitHub for approximate nearest neighbor libraries", { at: P + 1700, ok: true, message: "Found 5 repositories" }).tool(
-    "developer",
-    "repo_analysis",
-    P + 1900,
-    "Reading nmslib/hnswlib",
-    { at: P + 5000, ok: true, message: "Inspected README and 4 source files" },
-  );
+function finishResearch(b: ScriptBuilder, at: number) {
+  b.finishAgent("research", at, {
+    status: "completed",
+    summary: demo.RESEARCH_SUMMARY,
+    sources: RESEARCH_SOURCES,
+    artifacts: RESEARCH_ARTIFACTS,
+  });
 }
 
 export function buildScript(id: ScenarioId, runId: string, startedAt: number): Script {
   const b = new ScriptBuilder(runId, startedAt);
 
   if (id === "planning-failed") {
-    b.end(2600, { status: "failed", error: "Planning failed: the Gemini request timed out after 30 s, so no agent was started." });
+    b.end(2600, { status: "failed", error: "Planning failed: Gemini did not answer within 30 s (3 attempts)" });
     return { steps: b.steps };
   }
 
@@ -293,70 +201,54 @@ export function buildScript(id: ScenarioId, runId: string, startedAt: number): S
 
   if (id === "completed" || id === "disconnect") {
     researchHappyPath(b);
-    developerOpening(b);
-    b.tool("developer", "python_execution", P + 5200, "Running recall benchmark in Python", { at: P + 8000, ok: true, message: "Execution completed (exit 0)" })
-      .tool("developer", "duckdb", P + 8200, "Querying benchmark results", { at: P + 9000, ok: true, message: "Returned 3 rows" })
-      .finishAgent("research", P + 8800, {
-        status: "completed",
-        summary: "ANN search trades exactness for sub-linear query time. HNSW (graph) and IVF-PQ (quantization) dominate; recall/latency is tuned at query time.",
-        sources: RESEARCH_SOURCES,
-        artifacts: RESEARCH_ARTIFACTS,
+    b.tool("developer", "duckdb_query", P + 500, "Querying DuckDB", { at: P + 900, ok: true, message: "Query returned 5 rows" })
+      .tool("developer", "python_execution", P + 500, "Running Python", { at: P + 1400, ok: true, message: "Execution completed (exit 0)" })
+      .tool("developer", "run_cpp", P + 500, "Compiling C++", { at: P + 3300, ok: true, message: "Execution completed (exit 0)" })
+      .tool("developer", "playwright_browse", P + 500, "Opening page", {
+        at: P + 4300,
+        ok: true,
+        message: "Read GitHub - pgvector/pgvector: Open-source vector similarity search for Postgres",
       })
-      .finishAgent("developer", P + 9600, {
+      .finishAgent("developer", P + 6200, {
         status: "completed",
-        summary: "FAISS, hnswlib, and Annoy are the most used libraries. hnswlib's index was inspected and benchmarked: recall@10 0.712 → 0.994 as ef rises 16 → 256.",
+        summary: demo.DEVELOPER_SUMMARY,
         sources: DEVELOPER_SOURCES,
         artifacts: DEVELOPER_ARTIFACTS,
-      })
-      .phase(P + 9700, "synthesis")
-      .end(P + 12200, { status: "completed", final_answer: FINAL_ANSWER });
+      });
+    finishResearch(b, P + 8000);
+    b.phase(P + 8100, "synthesis").end(P + 10600, { status: "completed", final_answer: FINAL_ANSWER });
     return { steps: b.steps, offline: id === "disconnect" ? { from: P + 2800, to: P + 6800 } : undefined };
   }
 
   if (id === "partial") {
     researchHappyPath(b);
-    b.tool("developer", "github_search", P + 500, "Searching GitHub for approximate nearest neighbor libraries", { at: P + 1700, ok: true, message: "Found 5 repositories" })
-      .tool("developer", "python_execution", P + 1900, "Running recall benchmark in Python", { at: P + 6900, ok: false, message: "Execution timed out after 5 s" })
-      .finishAgent("research", P + 8800, {
-        status: "completed",
-        summary: "ANN search trades exactness for sub-linear query time. HNSW (graph) and IVF-PQ (quantization) dominate; recall/latency is tuned at query time.",
-        sources: RESEARCH_SOURCES,
-        artifacts: RESEARCH_ARTIFACTS,
-      })
-      .finishAgent("developer", P + 7200, {
+    // The developer agent goes away mid-run (as with `docker compose stop developer`):
+    // the backend closes its open tool call and reports it as failed.
+    b.tool("developer", "duckdb_query", P + 500, "Querying DuckDB", { at: P + 900, ok: true, message: "Query returned 5 rows" })
+      .tool("developer", "run_cpp", P + 500, "Compiling C++", { at: P + 5200, ok: false, message: "developer agent stopped before this tool finished" })
+      .finishAgent("developer", P + 5200, {
         status: "failed",
-        summary: "Found candidate repositories, but the benchmark did not finish.",
-        sources: DEVELOPER_SOURCES.slice(0, 3),
+        summary: "",
+        sources: [],
         artifacts: [],
-        error: "The Python benchmark exceeded the execution time limit, so no measurements were produced.",
-      })
-      .phase(P + 9000, "synthesis")
-      .end(P + 11200, {
-        status: "partial",
-        final_answer: PARTIAL_ANSWER,
-        error: "The developer agent failed: the Python benchmark exceeded the execution time limit.",
+        error: "Could not reach developer agent: the connection was closed",
       });
+    finishResearch(b, P + 8000);
+    b.phase(P + 8100, "synthesis").end(P + 10200, {
+      status: "partial",
+      final_answer: PARTIAL_ANSWER,
+      error: "The developer agent failed; this answer uses only the other agent's findings.",
+    });
     return { steps: b.steps };
   }
 
-  // Both agents fail.
-  b.tool("research", "brave_search", P + 300, "Searching the web for ANN algorithms", { at: P + 1400, ok: false, message: "Brave search failed: the API key was rejected (HTTP 401)" })
-    .tool("research", "wikipedia", P + 1600, "Searching Wikipedia for nearest neighbor search")
-    .tool("developer", "github_search", P + 500, "Searching GitHub for approximate nearest neighbor libraries", { at: P + 2200, ok: false, message: "GitHub search failed: rate limit reached" })
-    .finishAgent("developer", P + 2600, {
-      status: "failed",
-      summary: "",
-      sources: [],
-      artifacts: [],
-      error: "GitHub API rate limit reached; no repositories could be retrieved.",
-    })
-    .finishAgent("research", P + 4200, {
-      status: "failed",
-      summary: "",
-      sources: [],
-      artifacts: [],
-      error: "The research agent stopped responding and the request timed out.",
-    })
-    .end(P + 4400, { status: "failed", error: "Both agents failed, so no answer was generated. Agent errors are shown in each lane." });
+  // Both agents fail: a free-tier Gemini key ran out of quota mid-run.
+  const quota = "Gemini request failed (HTTP 429: quota exceeded; a free-tier key has low limits, so check the key's plan and billing)";
+  b.tool("research", "course_notes_search", P + 300, "Searching course notes", { at: P + 800, ok: true, message: "Found 1 matching passages" })
+    .tool("research", "paper_search", P + 300, "Searching arXiv")
+    .tool("developer", "duckdb_query", P + 500, "Querying DuckDB", { at: P + 900, ok: true, message: "Query returned 5 rows" })
+    .finishAgent("developer", P + 2600, { status: "failed", summary: "The developer agent could not finish the assignment.", sources: [], artifacts: [], error: quota })
+    .finishAgent("research", P + 4200, { status: "failed", summary: "Research could not be completed.", sources: [], artifacts: [], error: quota })
+    .end(P + 4400, { status: "failed", error: "Both agents failed; no findings to combine." });
   return { steps: b.steps };
 }

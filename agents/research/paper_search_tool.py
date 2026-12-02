@@ -9,6 +9,7 @@
 
 import asyncio                      # lets Python wait for websites without freezing
 import json                         # used at the bottom to print events nicely
+import re                           # strips punctuation out of search words
 import xml.etree.ElementTree as ET  # reads XML (arXiv answers in XML, not JSON)
 import httpx                        # the library that sends requests to websites
 
@@ -46,11 +47,17 @@ async def search_papers(query: str, limit: int = 5) -> dict:
     if not 1 <= limit <= 10:
         raise ValueError("Choose between 1 and 10 papers.")
 
+    # Punctuation such as quotes, colons or brackets has a special meaning in
+    # arXiv's query language, so keep only letters, digits and inner hyphens.
+    words = [w for w in (re.sub(r"[^\w-]", "", word).strip("-") for word in query.split()) if w]
+    if not words:
+        raise ValueError("The search query has no searchable words.")
+
     params = {
         # Turns "zero knowledge proofs" into
         #   "all:zero AND all:knowledge AND all:proofs"
         # so every word has to appear. "all:" means "search title, abstract, authors, etc."
-        "search_query": " AND ".join(f"all:{word}" for word in query.split()),
+        "search_query": " AND ".join(f"all:{word}" for word in words),
         "max_results": limit,       # how many papers to return
         "sortBy": "relevance",      # best matches first
     }
@@ -72,20 +79,30 @@ async def search_papers(query: str, limit: int = 5) -> dict:
     passages = []   # short readable descriptions (become the summary)
     artifacts = []  # full details for each paper (extra info for the dashboard)
 
+    # find() grabs the FIRST box with that label, .text gets what's inside.
+    # A missing box gives "" instead of crashing. split/join removes the
+    # line breaks arXiv puts inside long titles.
+    def text_of(box, label):
+        found = box.find(f"{ATOM}{label}")
+        return " ".join((found.text or "").split()) if found is not None else ""
+
     # Each paper is inside its own <entry> box. findall() grabs ALL of them.
     for entry in root.findall(f"{ATOM}entry"):
 
-        # find() grabs the FIRST box with that label, .text gets what's inside.
-        # split/join removes the line breaks arXiv puts inside long titles.
-        title = " ".join(entry.find(f"{ATOM}title").text.split())
-        abstract = " ".join(entry.find(f"{ATOM}summary").text.split())
+        # The <id> box holds the paper's page link
+        url = text_of(entry, "id")
+
+        # A query arXiv can't run comes back as one "Error" entry whose id is
+        # an /api/errors address. That is a failure, not a paper.
+        if "/api/errors" in url:
+            raise RuntimeError(f"arXiv rejected the query: {text_of(entry, 'summary') or 'unknown error'}")
+
+        title = text_of(entry, "title")
+        abstract = text_of(entry, "summary")
 
         # A paper can have many authors, so findall() again.
         # Each <author> box has a <name> box inside it.
-        authors = [a.find(f"{ATOM}name").text for a in entry.findall(f"{ATOM}author")]
-
-        # The <id> box holds the paper's page link
-        url = entry.find(f"{ATOM}id").text
+        authors = [text_of(a, "name") for a in entry.findall(f"{ATOM}author")]
 
         # Each paper has several <link> boxes. The PDF one has title="pdf".
         pdf_url = None

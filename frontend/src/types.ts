@@ -80,6 +80,14 @@ export interface RunState {
   error?: string | null;
 }
 
+/** What GET /api/health reports each service still needs (setting names only). */
+export type ServiceName = "backend" | AgentName;
+export interface ServiceSetup {
+  reachable: boolean;
+  missing: string[];
+}
+export type Setup = Record<ServiceName, ServiceSetup>;
+
 export interface CreateRunResponse {
   run_id: string;
 }

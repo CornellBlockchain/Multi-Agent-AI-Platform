@@ -138,6 +138,25 @@ def _load_passages(root: Path):
     return passages, read, skipped
 
 
+def list_sections(notes_dir=None, limit: int = 30) -> list:
+    """The notes' sections as "file > heading", for the tool description Gemini reads.
+
+    Empty when the notes are not configured or hold no readable passages, so the
+    caller can leave the tool out instead of offering a search that cannot work.
+    """
+    try:
+        root = _resolve_notes_dir(notes_dir)
+    except CourseNotesError:
+        return []
+    passages, _, _ = _load_passages(root)
+    sections = []
+    for p in passages:
+        label = f"{p['document']} > {p['heading']}" if p["heading"] else p["document"]
+        if label not in sections:
+            sections.append(label)
+    return sections[:limit]
+
+
 def rank_passages(query_terms: list, passages: list) -> list:
     """Score passages (see module docstring) and return those with score > 0, best first."""
     if not passages:

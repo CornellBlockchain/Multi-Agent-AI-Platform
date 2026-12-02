@@ -1,16 +1,14 @@
-.venv/
-__pycache__/
-.env
-# Environment variables and API keys
+# Secrets: API keys live in each service's .env (python3 scripts/setup_env.py)
 .env
 .env.*
 !.env.example
 
-# Python virtual environments
+# The filled-in Akash deployment file holds real keys (deploy/README.md)
+deploy/akash.yaml
+
+# Python virtual environments and caches
 .venv/
 venv/
-
-# Python generated files
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -18,6 +16,3 @@ __pycache__/
 # IDE and operating system files
 .vscode/
 .DS_Store
-.env
-__pycache__/
-.venv/

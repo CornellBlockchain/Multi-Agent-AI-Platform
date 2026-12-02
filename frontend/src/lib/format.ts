@@ -30,13 +30,18 @@ const TOOL_LABELS: Record<string, string> = {
   paper_search: "Paper search",
   pdf_extraction: "PDF extraction",
   course_notes: "Course notes",
+  course_notes_search: "Course notes",
   weather: "Weather",
   github_search: "GitHub search",
+  repo_overview: "Repository overview",
+  read_repo_file: "Repository file",
   playwright_browse: "Web page",
   browse: "Web page",
   python_execution: "Python",
   cpp_execution: "C++",
+  run_cpp: "C++",
   duckdb: "DuckDB",
+  duckdb_query: "DuckDB",
   repo_analysis: "Repository analysis",
 };
 

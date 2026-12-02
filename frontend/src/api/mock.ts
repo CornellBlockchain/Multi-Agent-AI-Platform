@@ -45,6 +45,7 @@ export function createMockBackend(getScenario: () => ScenarioId): Backend & { is
     async health(signal) {
       await delay(signal);
       if (offlineRun()) throw new ApiError("network", "Couldn't reach the backend.");
+      return null; // the demo backend needs no keys
     },
 
     async createRun(query, signal) {

@@ -1,4 +1,6 @@
 import type { SVGProps } from "react";
+import { m } from "motion/react";
+import { DURATION, EASE } from "../motion/tokens";
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -87,5 +89,43 @@ export const CopyIcon = (p: IconProps) => (
 export const ChevronIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M4.5 6.2L8 9.8l3.5-3.6" />
+  </svg>
+);
+
+export const QuestionIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <circle cx="8" cy="8" r="6.2" />
+    <path d="M6.3 6.2a1.8 1.8 0 1 1 2.6 1.6c-.6.3-.9.7-.9 1.3v.3M8 11.6v.1" />
+  </svg>
+);
+
+export const ChartIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M2.2 13.8h11.6M4.2 11.2V8.4M7.4 11.2V4.6M10.6 11.2V6.8" />
+  </svg>
+);
+
+/** A check that draws itself: shown when something has just finished. */
+export const DrawnCheckIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <m.path
+      d="M3.2 8.4l3 3 6.6-6.8"
+      initial={{ pathLength: 0 }}
+      animate={{ pathLength: 1 }}
+      transition={{ duration: DURATION.slow, ease: EASE.emphasized }}
+    />
+  </svg>
+);
+
+/** A cross that draws itself, one stroke after the other: shown when something has just failed. */
+export const DrawnCrossIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <m.path d="M4 4l8 8" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: DURATION.base, ease: EASE.emphasized }} />
+    <m.path
+      d="M12 4l-8 8"
+      initial={{ pathLength: 0 }}
+      animate={{ pathLength: 1 }}
+      transition={{ duration: DURATION.base, ease: EASE.emphasized, delay: DURATION.fast }}
+    />
   </svg>
 );

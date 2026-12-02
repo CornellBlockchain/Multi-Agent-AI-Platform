@@ -25,7 +25,7 @@ function fakeBackend() {
   let next = 0;
   const backend: Backend = {
     kind: "mock",
-    health: async () => {},
+    health: async () => null,
     createRun: async (query) => {
       if (!query) throw new ApiError("http", "Query must not be empty.", 422);
       next += 1;

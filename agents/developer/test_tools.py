@@ -19,7 +19,6 @@ automatically.
 import asyncio
 import inspect
 import os
-import shutil
 from types import SimpleNamespace
 
 import duckdb
@@ -124,9 +123,8 @@ def test_search_limit_refuses_the_third_search_in_a_task(fake_github):
 
     assert "Limit of 2 github_search calls" in result["error"]
     assert len(fake_github.requests) == 2, "the refused search never reaches GitHub"
-    started, failed = ctx["events"][-2:]
-    assert (started["type"], failed["type"]) == ("tool.started", "tool.failed")
-    assert started["tool_call_id"] == failed["tool_call_id"]
+    # No tool ran, so the refused call adds no events (no row on the dashboard).
+    assert len(ctx["events"]) == 4
 
     _, fresh = call_tool("github_search", query="x")
     assert_event_pair(fresh, "tool.completed")
@@ -622,12 +620,15 @@ def test_live_read_repo_file():
     assert "FastAPI" in result["summary"]
 
 
-# --- run_cpp -----------------------------------------------------------------------
+# --- Code execution: run_cpp and python_execution ----------------------------------
 #
-# Docker is faked: `fake_docker` replaces asyncio.create_subprocess_exec, so the
-# real tool code builds the command and parses the sandbox's output. The sample
-# programs in samples/cpp/ are the inputs. With Docker installed and the image
-# pulled (docker pull gcc:14), `python -m pytest -m live -k run_cpp` runs one for real.
+# Both tools send programs to the sandbox service (sandbox/app.py). Offline, the
+# sandbox is faked: `fake_sandbox` replaces tools.sandbox_post, so the real tool
+# code turns the sandbox's answer into its result. The sandbox's own limits
+# (user, memory, processes, time, cleanup) are tested in sandbox/test_app.py.
+# With the sandbox running and SANDBOX_URL set, `python -m pytest -m live -k
+# "cpp or python"` runs real programs. The sample programs in samples/cpp/ are
+# the inputs.
 
 SAMPLES = os.path.join(os.path.dirname(__file__), "samples", "cpp")
 
@@ -637,51 +638,44 @@ def sample(name):
         return f.read()
 
 
-class FakeProcess:
-    def __init__(self, stdout=b"", stderr=b"", returncode=0, hang=False):
-        self.stdout, self.stderr, self.returncode, self.hang = stdout, stderr, returncode, hang
-        self.input = None
-        self.killed = False
+def cpp_answer(compiled=True, compile_timed_out=False, compiler="", compiler_truncated=False,
+               run_exit=0, run_timed_out=False, program="", program_truncated=False, ms=850):
+    """What POST /cpp on the sandbox returns."""
+    return {
+        "compiled": compiled, "compile_exit": 0 if compiled else (124 if compile_timed_out else 1),
+        "compile_timed_out": compile_timed_out, "compiler_output": compiler,
+        "compiler_truncated": compiler_truncated, "run_exit": run_exit if compiled else None,
+        "run_timed_out": run_timed_out, "program_output": program,
+        "program_truncated": program_truncated, "duration_ms": ms,
+    }
 
-    async def communicate(self, input=None):
-        self.input = input
-        if self.hang:
-            await asyncio.sleep(3600)
-        return self.stdout, self.stderr
 
-    def kill(self):
-        self.killed = True
-
-    async def wait(self):
-        return self.returncode
+def python_answer(exit_code=0, stdout="", stderr="", timed_out=False,
+                  stdout_truncated=False, stderr_truncated=False, ms=40):
+    """What POST /python on the sandbox returns."""
+    return {"exit_code": exit_code, "stdout": stdout, "stderr": stderr, "timed_out": timed_out,
+            "stdout_truncated": stdout_truncated, "stderr_truncated": stderr_truncated, "duration_ms": ms}
 
 
 @pytest.fixture
-def fake_docker(monkeypatch):
-    """Answer each subprocess call with the next FakeProcess in `.processes`.
+def fake_sandbox(monkeypatch):
+    """Answer each sandbox_post with the next item in `.answers` (an exception is raised).
+    Every call is recorded in `.calls` as (path, code, timeout_s)."""
+    fake = SimpleNamespace(calls=[], answers=[])
 
-    `.answer(...)` queues what the container prints: program output on stdout,
-    compiler output on stderr, then the status line. Each call's argv is
-    recorded in `.calls`; extra calls (docker kill) get an empty process.
-    """
-    class Fake:
-        def answer(self, compile=0, run=0, compiler=b"", program=b""):
-            status = b"\n@@cpp compile=%d run=%d\n" % (compile, run)
-            self.processes.append(FakeProcess(program, compiler + status))
+    async def fake_post(path, code, timeout_s):
+        fake.calls.append((path, code, timeout_s))
+        answer = fake.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    fake = Fake()
-    fake.calls, fake.processes = [], []
-
-    async def fake_exec(*argv, **kwargs):
-        fake.calls.append(list(argv))
-        return fake.processes.pop(0) if fake.processes else FakeProcess()
-
-    monkeypatch.setattr(tools.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(tools, "sandbox_post", fake_post)
     return fake
 
 
-def test_run_cpp_success(fake_docker):
-    fake_docker.answer(program=b"Hello from C++\nsum 1..10 = 55\n")
+def test_run_cpp_success(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(program="Hello from C++\nsum 1..10 = 55\n"))
     result, ctx = call_tool("run_cpp", code=sample("hello.cpp"))
 
     assert_event_pair(ctx, "tool.completed")
@@ -690,48 +684,46 @@ def test_run_cpp_success(fake_docker):
     assert "Compiled: yes. Exit status: 0. Timed out: no." in result["summary"]
     assert "sum 1..10 = 55" in result["summary"]
     assert ctx["sources"] == []
-    assert ctx["artifacts"] == [{"name": "C++ program output", "content": "Hello from C++\nsum 1..10 = 55\n"}]
+    assert ctx["artifacts"] == [
+        {"name": "C++ program", "content": sample("hello.cpp")},  # the source, like python_execution
+        {"name": "C++ program output", "content": "Hello from C++\nsum 1..10 = 55\n"},
+    ]
 
 
-def test_run_cpp_sandbox_flags_and_code_on_stdin(fake_docker, monkeypatch):
-    monkeypatch.delenv("CPP_SANDBOX_IMAGE", raising=False)
-    fake_docker.answer()
-    proc = fake_docker.processes[0]
+def test_run_cpp_sends_the_code_to_the_sandbox(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer())
     code = sample("hello.cpp")
     call_tool("run_cpp", code=code)
 
-    argv = fake_docker.calls[0]
-    joined = " ".join(argv)
-    assert argv[:3] == ["docker", "run", "--rm"]
-    for flag in ["--network none", "--memory 256m", "--cpus 1", "--pids-limit 64", "--read-only",
-                 "--cap-drop ALL", "--security-opt no-new-privileges", "gcc:14 sh -c"]:
-        assert flag in joined
-    assert not any("Hello from C++" in a for a in argv), "code must go on stdin, not argv"
-    assert proc.input == code.encode()
+    path, sent, timeout_s = fake_sandbox.calls[0]
+    assert (path, sent) == ("/cpp", code)
+    assert timeout_s > tools.CPP_COMPILE_TIMEOUT_S + tools.CPP_RUN_TIMEOUT_S
 
 
-def test_run_cpp_image_can_be_overridden(fake_docker, monkeypatch):
-    monkeypatch.setenv("CPP_SANDBOX_IMAGE", "gcc:13")
-    fake_docker.answer()
-    call_tool("run_cpp", code=sample("hello.cpp"))
-    assert "gcc:13" in fake_docker.calls[0]
-
-
-def test_run_cpp_compile_error_is_a_result(fake_docker):
-    fake_docker.answer(compile=1, run=-1,
-                       compiler=b"main.cpp:5:18: error: 'count' was not declared in this scope")
+def test_run_cpp_compile_error_is_a_result(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(
+        compiled=False, compiler="main.cpp:5:18: error: 'count' was not declared in this scope"))
     result, ctx = call_tool("run_cpp", code=sample("compile_error.cpp"))
 
     assert_event_pair(ctx, "tool.completed")
     assert result["message"] == "Compilation failed"
     assert "Compiled: no. Exit status: not run." in result["summary"]
     assert "'count' was not declared" in result["summary"]
-    assert [a["name"] for a in ctx["artifacts"]] == ["C++ compiler output"]
+    assert "Program output:\n(not run)" in result["summary"]
+    assert [a["name"] for a in ctx["artifacts"]] == ["C++ program", "C++ compiler output"]
 
 
-def test_run_cpp_runtime_crash_is_a_result(fake_docker):
-    fake_docker.answer(run=134, program=b"about to read v[5]\nterminate called after throwing an instance "
-                                        b"of 'std::out_of_range'\n")
+def test_run_cpp_compile_timeout(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(compiled=False, compile_timed_out=True))
+    result, _ = call_tool("run_cpp", code="int main() {}")
+    assert result["message"] == "Compilation timed out"
+    assert "Timed out: yes" in result["summary"]
+
+
+def test_run_cpp_runtime_crash_is_a_result(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(
+        run_exit=134, program="about to read v[5]\nterminate called after throwing an instance "
+                              "of 'std::out_of_range'\n"))
     result, ctx = call_tool("run_cpp", code=sample("runtime_error.cpp"))
 
     assert_event_pair(ctx, "tool.completed")
@@ -740,15 +732,15 @@ def test_run_cpp_runtime_crash_is_a_result(fake_docker):
     assert "out_of_range" in result["summary"]
 
 
-def test_run_cpp_nonzero_exit(fake_docker):
-    fake_docker.answer(run=3)
+def test_run_cpp_nonzero_exit(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(run_exit=3))
     result, _ = call_tool("run_cpp", code="int main() { return 3; }")
     assert "Exit status: 3." in result["summary"]
     assert "Program output:\n(none)" in result["summary"]
 
 
-def test_run_cpp_program_timeout_is_a_result(fake_docker):
-    fake_docker.answer(run=124)
+def test_run_cpp_program_timeout_is_a_result(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(run_exit=124, run_timed_out=True))
     result, ctx = call_tool("run_cpp", code=sample("infinite_loop.cpp"))
 
     assert_event_pair(ctx, "tool.completed")
@@ -756,142 +748,46 @@ def test_run_cpp_program_timeout_is_a_result(fake_docker):
     assert "Timed out: yes" in result["summary"]
 
 
-def test_run_cpp_hung_sandbox_is_killed_by_name(fake_docker, monkeypatch):
-    monkeypatch.setattr(tools, "CPP_SANDBOX_TIMEOUT_S", 0.05)
-    hung = FakeProcess(hang=True)
-    fake_docker.processes.append(hung)
-    result, ctx = call_tool("run_cpp", code=sample("infinite_loop.cpp"))
-
-    assert_event_pair(ctx, "tool.failed")
-    assert "did not finish" in result["error"]
-    run_argv, kill_argv = fake_docker.calls
-    name = run_argv[run_argv.index("--name") + 1]
-    assert kill_argv == ["docker", "kill", name], "killing the CLI alone leaves the container running"
-    assert hung.killed
-
-
-def test_run_cpp_truncates_long_output(fake_docker):
-    fake_docker.answer(program=b"x" * (tools.MAX_CPP_OUTPUT_CHARS + 1))
+def test_run_cpp_truncated_output_says_so(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(program="x" * tools.MAX_CPP_OUTPUT_CHARS, program_truncated=True))
     result, ctx = call_tool("run_cpp", code="int main() {}")
 
     assert f"Program output (truncated to {tools.MAX_CPP_OUTPUT_CHARS} chars)" in result["summary"]
-    assert len(ctx["artifacts"][0]["content"]) == tools.MAX_CPP_OUTPUT_CHARS
+    output = next(a for a in ctx["artifacts"] if a["name"] == "C++ program output")
+    assert len(output["content"]) == tools.MAX_CPP_OUTPUT_CHARS
 
 
-def test_run_cpp_empty_code_starts_nothing(fake_docker):
-    result, ctx = call_tool("run_cpp", code="   ")
+@pytest.mark.parametrize("code", ["   ", "x" * (tools.MAX_CODE_CHARS + 1)])
+def test_run_cpp_bad_code_sends_nothing(fake_sandbox, code):
+    result, ctx = call_tool("run_cpp", code=code)
 
     assert_event_pair(ctx, "tool.failed")
-    assert "No C++ code" in result["error"]
-    assert fake_docker.calls == []
+    assert "error" in result
+    assert fake_sandbox.calls == []
 
 
-def test_run_cpp_without_docker(monkeypatch):
-    async def missing(*argv, **kwargs):
-        raise FileNotFoundError("docker")
-
-    monkeypatch.setattr(tools.asyncio, "create_subprocess_exec", missing)
+def test_run_cpp_sandbox_problem_is_a_failed_call(fake_sandbox):
+    fake_sandbox.answers.append(ToolError("The code sandbox is not reachable"))
     result, ctx = call_tool("run_cpp", code=sample("hello.cpp"))
 
     assert_event_pair(ctx, "tool.failed")
-    assert "Docker is not available" in result["error"]
+    assert result == {"error": "The code sandbox is not reachable"}
 
 
-@pytest.mark.parametrize("stderr, expected", [
-    (b"Unable to find image 'gcc:14' locally\n", "not pulled"),
-    (b"docker: Error response from daemon: secret detail\n", "could not run the program (docker exit 125)"),
-])
-def test_run_cpp_docker_failure(fake_docker, capsys, stderr, expected):
-    fake_docker.processes.append(FakeProcess(stderr=stderr, returncode=125))
-    result, ctx = call_tool("run_cpp", code=sample("hello.cpp"))
-
-    assert_event_pair(ctx, "tool.failed")
-    assert expected in result["error"]
-    assert "secret detail" not in result["error"]
-    assert stderr.decode().strip() in capsys.readouterr().out, "docker's text must still reach the log"
-
-
-@pytest.mark.live
-@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
-def test_live_run_cpp():
-    """Needs Docker and the image pulled first:  docker pull gcc:14"""
-    result, ctx = call_tool("run_cpp", code=sample("hello.cpp"))
-    assert_event_pair(ctx, "tool.completed")
-    assert "sum 1..10 = 55" in result["summary"]
-
-
-# --- python_execution --------------------------------------------------------------
-# Offline: the tool's real code runs, only the docker subprocess is faked.
-# Live: real Docker, checking that the sandbox limits actually hold.
-
-class FakePythonProcess:
-    def __init__(self, stdout=b"", stderr=b"", exit_code=0, hang=False):
-        self.stdout, self.stderr, self.exit_code, self.hang = stdout, stderr, exit_code, hang
-        self.returncode = None
-        self.stdin = None
-        self.killed = False
-
-    async def communicate(self, data):
-        self.stdin = data
-        if self.hang:
-            await asyncio.sleep(3600)
-        self.returncode = self.exit_code
-        return self.stdout, self.stderr
-
-    def kill(self):
-        self.killed = True
-        self.returncode = -9
-
-    async def wait(self):
-        return self.returncode
-
-
-@pytest.fixture
-def fake_python_docker(monkeypatch):
-    """Answer `docker run` with fake.process and record every command in .calls."""
-    fake = SimpleNamespace(calls=[], process=FakePythonProcess(), installed=True)
-
-    async def create_subprocess_exec(*argv, **kwargs):
-        fake.calls.append(list(argv))
-        if not fake.installed:
-            raise FileNotFoundError("docker")
-        if argv[:2] == ("docker", "rm"):
-            return FakePythonProcess()
-        return fake.process
-
-    monkeypatch.setattr(tools.asyncio, "create_subprocess_exec", create_subprocess_exec)
-    return fake
-
-
-def test_python_execution_returns_output(fake_python_docker):
-    fake_python_docker.process = FakePythonProcess(stdout=b"45\n")
+def test_python_execution_returns_output(fake_sandbox):
+    fake_sandbox.answers.append(python_answer(stdout="45\n"))
     result, ctx = call_tool("python_execution", code="print(sum(range(10)))")
 
     assert_event_pair(ctx, "tool.completed")
     assert result["message"] == "Execution completed (exit 0)"
     assert "45" in result["summary"]
-    assert fake_python_docker.process.stdin == b"print(sum(range(10)))"
+    assert fake_sandbox.calls[0][:2] == ("/python", "print(sum(range(10)))")
     names = [a["name"] for a in ctx["artifacts"]]
     assert names == ["Python program", "Python output"]
 
 
-def test_python_execution_runs_in_a_locked_down_container(fake_python_docker):
-    call_tool("python_execution", code="print(1)")
-    argv = fake_python_docker.calls[0]
-    pairs = set(zip(argv, argv[1:]))
-
-    assert argv[:2] == ["docker", "run"]
-    for flag in [("--network", "none"), ("--memory", "256m"), ("--pull", "never"),
-                 ("--user", "65534:65534"), ("--cap-drop", "ALL")]:
-        assert flag in pairs, f"missing {flag}"
-    assert "--read-only" in argv and "--rm" in argv
-    for leak in ("-e", "--env", "--env-file", "-v", "--volume", "--mount", "--privileged"):
-        assert leak not in argv, f"{leak} would expose our files or keys"
-    assert argv[-3:] == ["python", "-I", "-"]
-
-
-def test_python_error_is_a_completed_run_with_the_traceback(fake_python_docker):
-    fake_python_docker.process = FakePythonProcess(stderr=b"ZeroDivisionError: division by zero\n", exit_code=1)
+def test_python_error_is_a_completed_run_with_the_traceback(fake_sandbox):
+    fake_sandbox.answers.append(python_answer(exit_code=1, stderr="ZeroDivisionError: division by zero\n"))
     result, ctx = call_tool("python_execution", code="1/0")
 
     assert_event_pair(ctx, "tool.completed")
@@ -899,70 +795,132 @@ def test_python_error_is_a_completed_run_with_the_traceback(fake_python_docker):
     assert "ZeroDivisionError" in result["summary"]
 
 
-def test_python_memory_kill_is_explained(fake_python_docker):
-    fake_python_docker.process = FakePythonProcess(exit_code=137)
+def test_python_memory_kill_is_explained(fake_sandbox):
+    fake_sandbox.answers.append(python_answer(exit_code=137))
     result, _ = call_tool("python_execution", code="x = 'a' * 10**10")
     assert "256 MB" in result["message"]
 
 
-def test_python_timeout_fails(fake_python_docker):
-    fake_python_docker.process = FakePythonProcess(exit_code=124)
+def test_python_memory_error_says_how_to_fix_it(fake_sandbox):
+    fake_sandbox.answers.append(python_answer(exit_code=1, stderr="Traceback ...\nMemoryError\n"))
+    result, _ = call_tool("python_execution", code="x = [0] * 10**10")
+    assert result["message"] == tools.OUT_OF_MEMORY
+    assert "extrapolate" in result["summary"]
+
+
+def test_cpp_bad_alloc_says_how_to_fix_it(fake_sandbox):
+    fake_sandbox.answers.append(cpp_answer(
+        run_exit=134, program="terminate called after throwing an instance of 'std::bad_alloc'\n"))
+    result, ctx = call_tool("run_cpp", code="int main() {}")
+    assert_event_pair(ctx, "tool.completed")  # the program ran; the tool worked
+    assert result["message"] == tools.OUT_OF_MEMORY
+    assert "about 40,000" in result["summary"]
+
+
+def test_python_timeout_fails(fake_sandbox):
+    fake_sandbox.answers.append(python_answer(exit_code=124, timed_out=True))
     result, ctx = call_tool("python_execution", code="while True: pass")
 
     assert_event_pair(ctx, "tool.failed")
     assert result == {"error": f"Execution timed out after {tools.PYTHON_TIMEOUT_S} s"}
 
 
-@pytest.mark.parametrize("stderr, expected", [
-    ("Unable to find image locally. No such image: python:3.12-slim", "docker pull"),
-    ("failed to connect to the docker API at unix:///x.sock", "not running"),
-    ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock", "not running"),
-    ("something unexpected", "could not start"),
-])
-def test_python_docker_problems_are_explained(fake_python_docker, stderr, expected):
-    fake_python_docker.process = FakePythonProcess(stderr=stderr.encode(), exit_code=125)
-    result, ctx = call_tool("python_execution", code="print(1)")
-
-    assert_event_pair(ctx, "tool.failed")
-    assert expected in result["error"]
-
-
-def test_python_without_docker_installed(fake_python_docker):
-    fake_python_docker.installed = False
-    result, _ = call_tool("python_execution", code="print(1)")
-    assert result == {"error": "Docker is not installed, so Python cannot run"}
-
-
-def test_python_stuck_container_is_removed(fake_python_docker, monkeypatch):
-    monkeypatch.setattr(tools, "PYTHON_TIMEOUT_S", 0)
-    monkeypatch.setattr(tools, "DOCKER_START_S", 0.05)
-    fake_python_docker.process = FakePythonProcess(hang=True)
-    result, _ = call_tool("python_execution", code="print(1)")
-
-    assert result == {"error": "Docker did not finish in time"}
-    assert fake_python_docker.process.killed
-    name = fake_python_docker.calls[0][fake_python_docker.calls[0].index("--name") + 1]
-    assert ["docker", "rm", "-f", name] in fake_python_docker.calls
-
-
 @pytest.mark.parametrize("code", ["", "   ", "x" * (tools.MAX_CODE_CHARS + 1)])
-def test_python_bad_code_starts_no_container(fake_python_docker, code):
+def test_python_bad_code_sends_nothing(fake_sandbox, code):
     result, _ = call_tool("python_execution", code=code)
     assert "error" in result
-    assert fake_python_docker.calls == []
+    assert fake_sandbox.calls == []
 
 
-def test_python_long_output_is_cut(fake_python_docker):
-    fake_python_docker.process = FakePythonProcess(stdout=b"x" * (tools.MAX_OUTPUT_CHARS + 500))
+def test_python_long_output_is_cut(fake_sandbox):
+    fake_sandbox.answers.append(python_answer(stdout="x" * tools.MAX_OUTPUT_CHARS, stdout_truncated=True))
     result, _ = call_tool("python_execution", code="print('x' * 5000)")
     assert f"cut off at {tools.MAX_OUTPUT_CHARS} characters" in result["summary"]
 
 
-needs_docker = pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_python_sandbox_problem_is_a_failed_call(fake_sandbox):
+    fake_sandbox.answers.append(ToolError("The code sandbox is busy; try again shortly"))
+    result, ctx = call_tool("python_execution", code="print(1)")
+
+    assert_event_pair(ctx, "tool.failed")
+    assert "busy" in result["error"]
+
+
+# --- sandbox_post: the HTTP call itself (the sandbox's answers are faked) --------
+
+@pytest.fixture
+def fake_sandbox_http(monkeypatch):
+    """Point SANDBOX_URL at a fake server whose handler a test sets in `.handler`."""
+    fake = SimpleNamespace(handler=lambda r: httpx.Response(200, json={"ok": True}), requests=[])
+
+    def handler(request):
+        fake.requests.append(request)
+        return fake.handler(request)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(tools.httpx, "AsyncClient",
+                        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setenv("SANDBOX_URL", "http://sandbox:8000/")
+    return fake
+
+
+def test_sandbox_post_sends_json_and_returns_the_answer(fake_sandbox_http):
+    answer = run(tools.sandbox_post("/python", "print(1)", 5))
+
+    assert answer == {"ok": True}
+    request = fake_sandbox_http.requests[0]
+    assert str(request.url) == "http://sandbox:8000/python"
+    assert request.content == b'{"code":"print(1)"}'
+
+
+@pytest.mark.parametrize("status, expected", [
+    (503, "busy"), (422, "refused the program"), (500, "returned HTTP 500"),
+])
+def test_sandbox_post_explains_error_statuses(fake_sandbox_http, status, expected):
+    fake_sandbox_http.handler = lambda r: httpx.Response(status, json={"detail": "x"})
+    with pytest.raises(ToolError, match=expected):
+        run(tools.sandbox_post("/cpp", "int main() {}", 5))
+
+
+@pytest.mark.parametrize("error, expected", [
+    (httpx.ConnectError("refused"), "not reachable"),
+    (httpx.ReadTimeout("slow"), "did not answer within 5 s"),
+])
+def test_sandbox_post_network_problems(fake_sandbox_http, error, expected):
+    def fail(request):
+        raise error
+
+    fake_sandbox_http.handler = fail
+    with pytest.raises(ToolError, match=expected):
+        run(tools.sandbox_post("/cpp", "int main() {}", 5))
+
+
+def test_sandbox_post_unreadable_answer(fake_sandbox_http):
+    fake_sandbox_http.handler = lambda r: httpx.Response(200, text="not json")
+    with pytest.raises(ToolError, match="could not be read"):
+        run(tools.sandbox_post("/python", "print(1)", 5))
+
+
+def test_sandbox_post_without_sandbox_url(monkeypatch):
+    monkeypatch.delenv("SANDBOX_URL", raising=False)
+    with pytest.raises(ToolError, match="SANDBOX_URL is not set"):
+        run(tools.sandbox_post("/python", "print(1)", 5))
+
+
+needs_sandbox = pytest.mark.skipif(not os.getenv("SANDBOX_URL"), reason="SANDBOX_URL not set")
 
 
 @pytest.mark.live
-@needs_docker
+@needs_sandbox
+def test_live_run_cpp():
+    """Needs the sandbox service running and SANDBOX_URL set (see .env.example)."""
+    result, ctx = call_tool("run_cpp", code=sample("hello.cpp"))
+    assert_event_pair(ctx, "tool.completed")
+    assert "sum 1..10 = 55" in result["summary"]
+
+
+@pytest.mark.live
+@needs_sandbox
 def test_live_python_runs_real_code():
     result, ctx = call_tool("python_execution", code="print(sum(range(10)))")
     assert_event_pair(ctx, "tool.completed")
@@ -970,33 +928,27 @@ def test_live_python_runs_real_code():
 
 
 @pytest.mark.live
-@needs_docker
+@needs_sandbox
 def test_live_python_sandbox_holds():
     code = "\n".join([
-        "import os, socket",
-        "try:",
-        "    socket.create_connection(('1.1.1.1', 53), timeout=2); print('NETWORK OPEN')",
-        "except OSError:",
-        "    print('network blocked')",
+        "import os",
         "try:",
         "    open('/escape.txt', 'w'); print('FILESYSTEM WRITABLE')",
         "except OSError:",
-        "    print('filesystem read-only')",
+        "    print('filesystem protected')",
         "print('uid', os.getuid())",
         "print('env', sorted(os.environ))",
     ])
     result, _ = call_tool("python_execution", code=code)
 
-    assert "network blocked" in result["summary"]
-    assert "filesystem read-only" in result["summary"]
-    assert "uid 65534" in result["summary"]
-    # The image sets its own GPG_KEY; none of ours may get in.
+    assert "filesystem protected" in result["summary"]
+    assert "uid 0" not in result["summary"]
     for secret in ("GEMINI_API_KEY", "GITHUB_TOKEN"):
         assert secret not in result["summary"]
 
 
 @pytest.mark.live
-@needs_docker
+@needs_sandbox
 def test_live_python_infinite_loop_times_out():
     result, ctx = call_tool("python_execution", code="while True: pass")
     assert_event_pair(ctx, "tool.failed")
@@ -1037,3 +989,31 @@ def test_declared_parameters_match_the_function(name):
     needed = {p for p, v in signature.items() if v.default is inspect.Parameter.empty}
     assert needed <= required, f"function needs these but they are not required: {needed - required}"
     assert DECLARED[name].description, "Gemini picks tools by description; write one"
+
+
+# --- which tools Gemini is offered -------------------------------------------
+
+def offered(monkeypatch, **env):
+    for key in ("GITHUB_TOKEN", "SANDBOX_URL"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    return {d.name for d in tools.available_declarations()}
+
+
+def test_tools_needing_a_missing_setting_are_not_offered(monkeypatch):
+    assert offered(monkeypatch) == {"playwright_browse", "duckdb_query"}
+
+
+def test_all_tools_are_offered_when_configured(monkeypatch):
+    assert offered(monkeypatch, GITHUB_TOKEN="t", SANDBOX_URL="http://sandbox") == set(tools.TOOLS)
+
+
+def test_code_runs_are_capped_per_task(fake_sandbox):
+    ctx = new_ctx()
+    for _ in range(3):
+        fake_sandbox.answers.append(cpp_answer())
+        assert "error" not in run(tools.run_tool("run_cpp", {"code": "int main() {}"}, ctx))
+    refused = run(tools.run_tool("run_cpp", {"code": "int main() {}"}, ctx))
+    assert "Limit of 3 run_cpp calls" in refused["error"]
+    assert len(fake_sandbox.calls) == 3

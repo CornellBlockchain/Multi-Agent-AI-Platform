@@ -1,0 +1,27 @@
+# Try the whole application locally WITHOUT any API keys:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.fake-gemini.yml up --build
+#
+# Adds scripts/fake_gemini.py as a stand-in for the Gemini API and points the
+# three Python services at it. Every tool is real (it needs internet access);
+# only the model's words are scripted, so every question gets the same plan and
+# answer. For real answers, fill in the .env files and use plain `docker compose up`.
+
+services:
+  fake-gemini:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile   # reuses the backend image: it already has FastAPI and uvicorn
+    command: ["uvicorn", "fake_gemini:app", "--app-dir", "/fake", "--host", "0.0.0.0", "--port", "9999"]
+    volumes:
+      - ./scripts/fake_gemini.py:/fake/fake_gemini.py:ro
+
+  backend:
+    environment: &fake
+      GEMINI_API_KEY: fake-key
+      GOOGLE_GEMINI_BASE_URL: http://fake-gemini:9999
+    depends_on: [fake-gemini]
+  research:
+    environment: *fake
+  developer:
+    environment: *fake

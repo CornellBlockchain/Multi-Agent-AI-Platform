@@ -1,0 +1,134 @@
+---
+# Akash deployment for the Multi-Agent AI Platform (see deploy/README.md).
+#
+#   1. Copy this file to deploy/akash.yaml. Git ignores that copy: put the real
+#      image names and keys there, never in this file.
+#   2. Build and push the four images for linux/amd64 (deploy/README.md).
+#   3. Deploy deploy/akash.yaml with Akash Console (https://console.akash.network).
+#
+# Only the backend is public: it serves the dashboard and the API on port 80.
+# The agents and the sandbox can be reached only by the services listed under `to`.
+version: "2.0"
+
+services:
+  backend:
+    image: ghcr.io/OWNER/mas-backend:TAG
+    env:
+      - PORT=80
+      - GEMINI_API_KEY=REPLACE_ME
+      - GEMINI_MODEL=gemini-flash-lite-latest
+      - RESEARCH_AGENT_URL=http://research:8000
+      - DEVELOPER_AGENT_URL=http://developer:8000
+      # The backend listens on 80 inside and outside, so the agents' callbacks
+      # cannot pick the wrong port (Akash's docs don't say which port
+      # service-to-service traffic uses when `as` differs from `port`).
+      - CALLBACK_BASE_URL=http://backend
+    expose:
+      - port: 80
+        as: 80
+        to:
+          - global: true
+          - service: research
+          - service: developer
+
+  research:
+    image: ghcr.io/OWNER/mas-research:TAG
+    env:
+      - GEMINI_API_KEY=REPLACE_ME
+      - GEMINI_MODEL=gemini-flash-lite-latest
+      - BRAVE_API_KEY=REPLACE_ME
+      - COURSE_NOTES_DIR=/srv/course_notes_demo
+    expose:
+      - port: 8000
+        to:
+          - service: backend
+
+  developer:
+    image: ghcr.io/OWNER/mas-developer:TAG
+    env:
+      - GEMINI_API_KEY=REPLACE_ME
+      - GEMINI_MODEL=gemini-flash-lite-latest
+      - GITHUB_TOKEN=REPLACE_ME
+      - SANDBOX_URL=http://sandbox:8000
+    expose:
+      - port: 8000
+        to:
+          - service: backend
+
+  sandbox:
+    image: ghcr.io/OWNER/mas-sandbox:TAG
+    # No env on purpose: the sandbox runs untrusted code and must never hold a key.
+    expose:
+      - port: 8000
+        to:
+          - service: developer
+
+profiles:
+  compute:
+    backend:
+      resources:
+        cpu:
+          units: 0.5
+        memory:
+          size: 512Mi
+        storage:
+          size: 1Gi
+    research:
+      resources:
+        cpu:
+          units: 0.5
+        memory:
+          size: 512Mi
+        storage:
+          size: 1Gi
+    developer:
+      resources:
+        cpu:
+          units: 1
+        memory:
+          size: 2Gi   # headless Chromium for playwright_browse
+        storage:
+          size: 4Gi
+    sandbox:
+      resources:
+        cpu:
+          units: 1
+        memory:
+          size: 1Gi   # g++ needs room to compile
+        storage:
+          size: 1Gi
+  placement:
+    akash:
+      # Starting bids. Akash Console shows current prices and lets you adjust
+      # them before you accept a provider's bid.
+      pricing:
+        backend:
+          denom: uact
+          amount: 1000
+        research:
+          denom: uact
+          amount: 1000
+        developer:
+          denom: uact
+          amount: 2000
+        sandbox:
+          denom: uact
+          amount: 1000
+
+deployment:
+  backend:
+    akash:
+      profile: backend
+      count: 1   # exactly one: run history lives in the backend's memory
+  research:
+    akash:
+      profile: research
+      count: 1
+  developer:
+    akash:
+      profile: developer
+      count: 1
+  sandbox:
+    akash:
+      profile: sandbox
+      count: 1

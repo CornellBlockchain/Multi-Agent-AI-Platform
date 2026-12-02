@@ -1,133 +1,91 @@
-# Shared Interface Plan
+# Shared Interface
 
-[Project overview](../README.md) · [Research](../agents/research/README.md) · [Developer](../agents/developer/README.md) · [Backend](../backend/README.md) · [Dashboard](../frontend/README.md)
+[Project overview](../README.md) · [Research](../agents/research/README.md) · [Developer](../agents/developer/README.md) · [Backend](../backend/README.md) · [Dashboard](../frontend/README.md) · [Sandbox](../sandbox/README.md)
 
-**Status: specification only.** No shared code, schemas, helpers, examples, configuration, or services are provided. The tables below are proposed agreements for Meeting 1, to be implemented by the teams.
+**Status: implemented.** Every service follows the contract below. There is no shared code package: each service builds its own Docker image from its own folder, so each keeps its own small copy of the helpers, with identical names and behavior. Change a contract here first, then in every service that uses it.
 
 ## Meeting 1 · Agreements
 
-Team C should coordinate these decisions with Teams A and B before independent development:
-
-- [ ] Confirm task, result, source, artifact, and event fields.
-- [ ] Confirm agent names: `research` and `developer`.
-- [ ] Agree one shared Gemini calling interface and who will implement it.
-- [ ] Confirm how local credentials will be configured and excluded from version control.
-- [ ] Agree service addresses and callback authentication for Meeting 3.
-- [ ] Write down contract changes here before affected teams implement them.
-
-Agreeing interfaces is preparation. Connecting independently built services remains a Meeting 3 task.
+- [x] Task, result, source, artifact, and event fields (below; `backend/app/models.py` and `frontend/src/types.ts`).
+- [x] Agent names: `research` and `developer`.
+- [x] One Gemini calling interface: `call_gemini(contents, config=None)` in every Python service.
+- [x] Local credentials in each service's git-ignored `.env`, created from `.env.example` by `scripts/setup_env.py`.
+- [x] Service addresses and callbacks: the backend sends each agent a `context.callback_url`; no callback authentication (an accepted limit).
 
 ## Task and Result Fields
 
-These are planned payload fields, not existing models or endpoints.
-
-| Payload | Proposed fields | Required behavior |
+| Payload | Fields | Behavior |
 | :--- | :--- | :--- |
-| **Agent task** | `run_id`, `task_id`, `instruction`, optional `context` | Identify the assignment and give enough information to work independently. |
-| **Agent result** | `run_id`, `task_id`, `agent`, `status`, `summary`, `sources`, `artifacts`, `events`, optional `error` | Echo the assigned identifiers and return findings or an understandable failure. |
-| **Agent state** | `task_id`, `status`, `result` | Track one assigned task; keep `result` null until the agent finishes. |
-| **Source** | `title`, `url` | Identify a retrieved source; use a null URL for local documents. |
-| **Artifact** | `name`, `content` | Return portable text, such as code, extracted passages, or query output. |
-| **Plan** | `research`, `developer` | Supply two self-contained assignments that can run concurrently. |
-| **Run state** | `run_id`, `query`, `started_at`, `status`, `phase`, `plan`, `agents`, `events`, `final_answer`, optional `error` | Give the dashboard the complete current view of a question and its execution. |
+| **Agent task** | `run_id`, `task_id`, `instruction`, `context` | `context.callback_url` is where the agent posts live events. Agents don't show it to Gemini. |
+| **Agent result** | `run_id`, `task_id`, `agent`, `status`, `summary`, `sources`, `artifacts`, `events`, `error` | Echoes the identifiers. `status` is `completed` or `failed`, and a failure still carries the event log. |
+| **Agent state** | `task_id`, `status`, `result` | `result` stays null until the agent finishes. |
+| **Source** | `title`, `url` | `url` is null for a local document (course notes, the DuckDB snapshot). |
+| **Artifact** | `name`, `content` | Portable text: code, extracted passages, query output, page text. |
+| **Plan** | `research`, `developer` | Two self-contained assignments that run concurrently. |
+| **Run state** | `run_id`, `query`, `started_at`, `status`, `phase`, `plan`, `agents`, `events`, `final_answer`, `error` | The dashboard's complete view of one question. |
 
-Use `completed` or `failed` for an agent's final result. A failed result should explain the limitation. Empty source/artifact lists are valid when a search finds no matches.
+- Identifiers and text fields are strings. The backend creates one `run_id` per question and a separate `task_id` for each agent; agents echo both.
+- Agent status: `queued`, `running`, `completed`, `failed`. Run status adds `partial`. Phase: `planning`, `agents`, `synthesis`, `done`.
+- `started_at` and event `timestamp` are UTC ISO 8601 strings. `duration_ms` is a nonnegative number.
 
-Confirm these field conventions before coding:
+## HTTP Interfaces
 
-- Identifiers and text fields are strings. The backend creates one `run_id` per question and a separate `task_id` for each agent; agents must echo them.
-- `agents` maps `research` and `developer` to their agent states. Agent-state status is `queued`, `running`, `completed`, or `failed`.
-- `sources`, `artifacts`, and `events` are lists. `plan`, `result`, and `final_answer` may be null until available; `error` is a message or null.
-- `started_at` and event `timestamp` use UTC ISO 8601 strings. `duration_ms` is a nonnegative number. Source URLs use HTTP/HTTPS or null for a local document.
-
-Return content the receiving service can display. A path inside one agent's container is not a portable artifact.
-
-## Proposed HTTP Interfaces
-
-All routes below need implementation. Teams should confirm request fields and failure responses in Meeting 1.
-
-| Owner | Proposed route | Planned behavior |
+| Owner | Route | Behavior |
 | :--- | :--- | :--- |
-| Both agents | `GET /health` | Report that the service can respond. |
-| Both agents | `POST /execute` | Accept an agent task and return its final result. |
-| Backend | `GET /api/health` | Provide dashboard connection status. |
-| Backend | `POST /api/runs` | Accept a `query` string; return HTTP `202` with `run_id` while work continues. |
-| Backend | `GET /api/runs/{run_id}` | Return the full run state and activity list. |
-| Backend · internal | `POST /internal/runs/{run_id}/events` | Receive an event while an agent is working. |
-
-The two agents should share the same HTTP contract. Their internal tool names may differ.
-
-Propose HTTP `200` for successful reads, agent results, and event acknowledgments; `404` for an unknown run; and `422` for malformed input or an empty query. An agent's execution failure should return a structured failed result so Team C can preserve its event log.
+| Both agents | `GET /health` | `{"status": "ok", "agent": "<name>"}` |
+| Both agents | `POST /execute` | Runs the task and returns its final result (HTTP 200 even when the task fails; 422 for a malformed task). |
+| Backend | `GET /api/health` | Dashboard connection status. |
+| Backend | `POST /api/runs` | `{"query": ...}` → 202 `{"run_id": ...}`; 422 for an empty query. |
+| Backend | `GET /api/runs/{run_id}` | Full run state; 404 for an unknown run. The dashboard polls it every second. |
+| Backend · internal | `POST /internal/runs/{run_id}/events` | One event from an agent. `{"accepted": true}` if new, `false` if repeated; 422 if the run or task doesn't match. |
+| Sandbox · internal | `POST /python`, `POST /cpp` | Runs a program for the developer agent ([sandbox API](../sandbox/README.md#api)). |
 
 ## Shared Gemini Calling Convention
 
-Create one lightweight model-access helper with the same name and input/output conventions across Python services. It should read the current service's key/model settings, make an async model request with a timeout, and return the model response.
+`call_gemini(contents, config=None)` returns the Gemini SDK response, so each service can read text, structured JSON or tool calls. Every copy reads the service's `GEMINI_API_KEY` / `GEMINI_MODEL`, uses the v1beta API (which serves `-latest` model aliases), applies `GEMINI_TIMEOUT_S`, and retries 429/500/503 twice with backoff.
 
-**Proposed helper contract:** name it `call_gemini`, accept `contents` and optional `config`, and return the Gemini SDK response so each team can access text, structured planning output, or tool-call results. Team C should coordinate the helper's implementation and availability before teams depend on it. This is a proposed interface; no helper exists yet.
-
-| Owner | Configuration to supply |
+| Copy | Used for |
 | :--- | :--- |
-| Team A | Research instructions and completed research tools. |
-| Team B | Developer instructions and completed developer tools. |
-| Team C | Structured planning instructions and final-answer synthesis instructions. |
+| `backend/app/gemini.py` | Structured planning (JSON schema) and synthesis |
+| `agents/research/gemini.py` | Research tool loop |
+| `agents/developer/app.py` | Developer tool loop |
 
-Each team should keep its own prompts and tool implementation. Coordinate changes to the shared calling interface rather than creating incompatible model clients.
+Agents keep automatic function calling off, so every tool call goes through their `run_tool` and produces events.
 
 ## Tool Results and Live Activity
 
-Every tool should return the following information after its work finishes:
+Every tool returns `message` (a short public outcome), `summary` (findings from the actual input), `sources`, and `artifacts`.
 
-| Field | Planned contents |
-| :--- | :--- |
-| `message` | Short public outcome, such as “Found 3 repositories”. |
-| `summary` | Findings derived from the actual input and retrieved/computed result. |
-| `sources` | Retrieved titles and URLs, or named local documents. |
-| `artifacts` | Named text outputs useful to the answer or dashboard. |
-
-A return value arrives after the work finishes. To show activity during execution, implement a separate event before starting the operation.
-
-| Stage | Event type | Example public message |
+| Stage | Event type | Example message |
 | :--- | :--- | :--- |
-| Before the operation | `tool.started` | “Searching Wikipedia” |
-| Successful completion | `tool.completed` | “Found 3 pages” |
-| Failure or interruption | `tool.failed` | “Wikipedia search failed” |
+| Before the operation | `tool.started` | "Searching Wikipedia" |
+| Successful completion | `tool.completed` | "Found 3 pages" |
+| Failure or interruption | `tool.failed` | "Wikipedia search failed: the request timed out" |
 
-Each event should identify `event_id`, `run_id`, `task_id`, `agent`, `tool_call_id`, `tool`, `type`, `timestamp`, and `message`. Completion/failure events may include `duration_ms` and small result counts.
+Each event has `event_id`, `run_id`, `task_id`, `agent`, `tool_call_id`, `tool`, `type`, `timestamp`, and `message`. Terminal events add `duration_ms`, and completions add `result_count`. Every call gets a new `tool_call_id` and exactly one terminal event, and every event gets a distinct `event_id`. Messages never contain keys, raw provider responses or model reasoning.
 
-Use the same call identifier for the start and terminal event. Print public events promptly and send callbacks asynchronously. Do not include provider keys, raw credentials, or private model reasoning in messages.
+**Delivery:** each agent's events go into a `LiveEventLog` (`callbacks.py`, identical in both agents), which POSTs every event to `context.callback_url` in the background as it is recorded. The final result carries the same events, so callbacks that were missed are recovered: the backend and dashboard merge both copies by `event_id`. If an agent stops mid-tool, the backend closes that call with a `tool.failed` event.
 
-The agent should create a new `tool_call_id` for each invocation and a distinct `event_id` for each event. Every started call should receive exactly one completion or failure event, including unsuccessful requests. Reusing a tool name must not reuse the invocation's identifier.
+## Credentials
 
-The planned backend should collect callbacks and ignore repeated event IDs. Returning the agent's event list with the final result can recover callbacks that were missed. The dashboard can then group events into one row per tool invocation.
-
-## Credentials to Configure
-
-Each team must create its own local environment configuration when implementation begins. None is currently included.
-
-| Service | Planned credentials/settings |
+| Service | Settings |
 | :--- | :--- |
-| Research | Gemini key/model, Brave key, and settings required by additional tools. |
-| Developer | Gemini key/model, GitHub token if used, and execution/data settings. |
-| Backend | Gemini key/model, both agent addresses, request timeouts, and callback settings. |
+| Research | `GEMINI_API_KEY`, `GEMINI_MODEL`, `BRAVE_API_KEY`, `COURSE_NOTES_DIR` |
+| Developer | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GITHUB_TOKEN`, `SANDBOX_URL` |
+| Backend | `GEMINI_API_KEY`, `GEMINI_MODEL`, agent URLs, `CALLBACK_BASE_URL`, timeouts |
+| Sandbox | none, ever: it runs untrusted code |
 
-Teams may use different Gemini keys. Agree a common server-side callback token if callbacks require authentication. Create version-control and container-build exclusions before storing keys, and document setting names using empty values rather than real credentials. Provider keys must remain outside the browser.
+Teams may use different Gemini keys; separate keys are better, because one question makes up to about 20 Gemini calls. Every build context has a `.dockerignore` that keeps `.env` files out of images. Provider keys never reach the browser.
 
-## Independent Checks & Integration
+## Development & Checks
 
-During Meetings 1–2, each team should check its component against these field definitions using its own local tests. Verify identifiers, real tool inputs/outputs, event ordering, empty results, and failure handling.
+| Service | Checks (no keys needed) |
+| :--- | :--- |
+| Backend | `cd backend && python -m pytest` |
+| Research | `cd agents/research && python -m pytest` |
+| Developer | `cd agents/developer && python -m pytest` (`-m live` and `-m prompt` call real services) |
+| Sandbox | `docker compose run --rm sandbox python -m pytest` |
+| Dashboard | `cd frontend && npm test && npm run build` |
+| Everything together | `docker compose up --build`, then `python3 scripts/smoke_run.py` (needs keys) |
 
-In Meeting 3, connect the services and verify that start events reach the dashboard before agent results. Check source/artifact rendering, concurrent execution, partial failures, and the combined answer.
-
-Use team-prefixed branches when implementation begins. Team C should coordinate shared-contract changes with affected teams. Add actual setup and launch instructions only after the implementation and configuration exist.
-
-## Meeting 3 Handoff
-
-Before connecting services, each team should prepare:
-
-- [ ] A reviewed implementation branch and clear ownership of any shared changes.
-- [ ] Working start/container instructions and required setting names, without actual keys.
-- [ ] A successful request/result and a failed request/result checked against this specification.
-- [ ] Start and terminal event examples with matching run, task, and tool-call identifiers.
-- [ ] The local data or documents needed by its tools, with instructions for making them available.
-
-Team C should confirm service addresses and callback settings, then run one complete question and one agent-failure case. The launch instructions and example payloads above are deliverables to create; none are currently supplied.
+`scripts/smoke_run.py` checks a real run end to end: the dashboard is served, the plan has two assignments, tool events arrive while the agents are still working, the agents overlap in time, and the run ends with an answer and sources. Point it at Akash with `--base http://<uri>`.

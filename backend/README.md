@@ -1,107 +1,103 @@
-# Team C · Backend & Integration Plan
+# Team C · Backend & Integration
 
-[Project overview](../README.md) · [Shared interface plan](../shared/README.md) · [Dashboard plan](../frontend/README.md)
+[Project overview](../README.md) · [Shared interface](../shared/README.md) · [Dashboard](../frontend/README.md) · [Akash](../deploy/README.md)
 
-**Status: planning only.** This folder contains this guide. No backend, routes, planner, storage, deployment configuration, or launch commands are provided.
+**Status: implemented.** The FastAPI coordinator plans each question, calls both agents concurrently, collects their live tool events, synthesizes the answer, and serves the built dashboard. [PLAN.md](PLAN.md) holds the original task plan. Tasks 1–5 and 7 are done; Task 6 (an SSE stream) was skipped because the dashboard polls.
 
-## Goal & Ownership
+## How a Question Runs
 
-Build the coordinator for one question: plan two assignments, call both agents concurrently, collect live activity, and synthesize their findings. Team C also owns the dashboard and integrated deployment.
+```mermaid
+sequenceDiagram
+    participant UI as Dashboard
+    participant B as Backend
+    participant G as Gemini
+    participant R as Research agent
+    participant D as Developer agent
+    UI->>B: POST /api/runs {query}
+    B-->>UI: 202 {run_id}
+    B->>G: plan (JSON: research, developer)
+    par both at once
+        B->>R: POST /execute {run_id, task_id, instruction, context.callback_url}
+        R-->>B: POST /internal/runs/{id}/events (each tool event, live)
+        R-->>B: final AgentResult
+    and
+        B->>D: POST /execute
+        D-->>B: live events, then final AgentResult
+    end
+    B->>G: synthesize (findings, numbered sources)
+    loop every second
+        UI->>B: GET /api/runs/{run_id}
+    end
+```
 
-The planned backend should use FastAPI and serve the built dashboard alongside its API. Keep run history in a plain in-memory dictionary and use one backend process; document that restarting will clear history.
+| File | Role |
+| :--- | :--- |
+| `app/main.py` | Routes; starts the workflow in the background; serves the dashboard at `/` when `DASHBOARD_DIR` is set |
+| `app/workflow.py` | `run_workflow`: plan → both agents via `asyncio.gather` → synthesis. Never raises and always ends with `phase: done` |
+| `app/planner.py` / `app/synthesis.py` | Gemini prompts. The planner returns schema-checked JSON; synthesis cites sources as `[S1]`, `[S2]`… |
+| `app/agents.py` | `call_agent`: one agent request with a timeout. Every failure becomes a `failed` result |
+| `app/store.py` | In-memory runs. Events are de-duplicated by `event_id`, and a stopped agent's open tool calls are closed |
+| `app/gemini.py` | `call_gemini`, the shared calling convention: retries on 429/500/503, v1beta API |
 
-## Start Here
+## Run the Backend
 
-1. Agree the [shared task, result, and event fields](../shared/README.md#task-and-result-fields) with Teams A and B in Meeting 1.
-2. Build query acceptance and run-state retrieval before adding model calls.
-3. Implement Gemini planning, concurrent agent requests, and synthesis as separate ordinary functions.
-4. Develop the [dashboard](../frontend/README.md) against the agreed data shapes.
-5. Connect team services, containerize the application, and deploy on Akash in Meeting 3.
+With the whole stack: `docker compose up --build` from the repository root (see the [Quick Start](../README.md#quick-start)). On its own:
 
-During Meetings 1–2, use independent local checks. Do not depend on another team's running implementation before Meeting 3.
+```bash
+cd backend
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env   # fill in GEMINI_API_KEY
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+python -m pytest       # orchestration tests: no keys, no agents needed
+```
 
-**First working checkpoint:** Submit a nonempty question, receive a run identifier, and retrieve the same question with two queued agent states and distinct task identifiers. Check this before adding Gemini or agent requests.
+> **Run exactly ONE worker.** Run history lives in memory: `--workers 2+` gives each worker its own history, and runs will 404 at random. Restarting the backend clears all history. On Akash, keep `count: 1`.
 
-## Implementation TODOs
+To serve the dashboard from a local run, build it (`cd frontend && npm run build`) and set `DASHBOARD_DIR=../frontend/dist`. For dashboard development, use `npm run dev` instead: it proxies `/api` to this backend.
 
-| Component | Work to build | Completion criteria |
+| Setting | Purpose | Default |
 | :--- | :--- | :--- |
-| **Run API** | Accept a query, create identifiers, and store run state. | Return a run identifier promptly and make its current state retrievable. |
-| **Gemini planner** | Turn a question into research and developer instructions. | Both assignments are specific and self-contained. |
-| **Concurrent requests** | Call both agents at the same time, with request timeouts. | One slow or failed agent does not prevent collecting the other agent's result. |
-| **Activity collection** | Receive events and attach them to the matching run/task. | Tool starts are visible before final results; repeated event IDs do not create duplicates. |
-| **Gemini synthesis** | Combine returned summaries, sources, and artifacts. | The answer cites available evidence and explains missing findings. |
-| **Dashboard serving** | Serve the built interface with the API. | The browser can submit a query and follow the full run. |
-| **Deployment** | Containerize the services and configure their addresses/credentials. | The integrated application runs on Akash and can be presented from its actual URL. |
+| `GEMINI_API_KEY` | Gemini key for planning and synthesis | (required) |
+| `GEMINI_MODEL` | Gemini model; a `-latest` alias survives model retirements. With a billed key, try `gemini-flash-latest` or `gemini-pro-latest` | `gemini-flash-lite-latest` |
+| `GEMINI_FALLBACK_MODEL` | Used for retries when the main model times out or is overloaded (429/500/503) | `gemini-flash-lite-latest` |
+| `RESEARCH_AGENT_URL` | Research agent base URL | `http://localhost:8001` |
+| `DEVELOPER_AGENT_URL` | Developer agent base URL | `http://localhost:8002` |
+| `CALLBACK_BASE_URL` | Address the **agents** use to post events back here | `http://localhost:8000` |
+| `DASHBOARD_DIR` | Built dashboard to serve at `/` (the Docker image sets it) | empty: API only |
+| `DASHBOARD_ORIGIN` | Extra origin allowed by CORS (only needed if the dashboard is served elsewhere) | `http://localhost:5173` |
+| `AGENT_TIMEOUT_S` | Max seconds per agent request (the agents stop themselves at 100 s) | `120` |
+| `GEMINI_TIMEOUT_S` | Max seconds per Gemini request | `30` |
+| `PORT` | Port the Docker image listens on (Akash uses 80) | `8000` |
 
-Use ordinary async functions for the workflow. A single concurrent wait, such as Python's `asyncio.gather()`, is sufficient for the two agent requests.
-
-## Planned Request Flow
-
-1. Accept the question and create a queued run.
-2. Ask Gemini for independent research and developer assignments.
-3. Mark both agents running and send the requests concurrently.
-4. Receive activity callbacks while the agent requests remain in progress.
-5. Collect each agent's final result and merge any missing events by identifier.
-6. Ask Gemini to combine the available findings.
-7. Mark the run completed, partial, or failed and make the final state available to the dashboard.
-
-The planned routes and payload fields are listed in the [shared HTTP specification](../shared/README.md#proposed-http-interfaces). They are not implemented.
-
-## Independent Checks · Meetings 1–2
-
-- [ ] A valid query creates a retrievable run; an empty query and an unknown run return clear errors.
-- [ ] Local test responders show that both agent requests start before either finishes.
-- [ ] One failed or timed-out responder preserves the other's findings and ends unfinished tool indicators.
-- [ ] Repeated event IDs are ignored, and final-result events fill gaps in the callback log.
-- [ ] Planning and synthesis failures end the run clearly without losing available agent findings.
-
-These checks should use Team C's own test responders until Meeting 3. Agree the [shared handoff items](../shared/README.md#meeting-3-handoff) with Teams A and B before integration.
+**Routes:** `GET /api/health`, `POST /api/runs` (202 → `run_id`; a blank query is 422), `GET /api/runs/{id}` (404 for an unknown run), and `POST /internal/runs/{id}/events`. The last one is for the agents: it ignores repeated `event_id`s, returns 422 for an event whose run or task doesn't match, and has **no authentication** (see Known Limits). Each task carries `context.callback_url`, which agents use to post events.
 
 ## State & Failure Behavior
 
-| Situation | Planned outcome |
+| Situation | Outcome |
 | :--- | :--- |
 | Planning succeeds | Move from planning to agent execution. |
-| Both agents succeed | Synthesize both results and complete the run. |
-| One agent fails | Preserve the successful result and produce a clearly labeled partial answer. |
-| Both agents fail | Finish with an error rather than an invented answer. |
-| Synthesis fails | Preserve agent findings and explain that the final answer could not be generated. |
-| An agent disconnects during a tool | End its running indicators with a failure message after the request timeout. |
+| Both agents succeed | Synthesize both results; run `completed`. |
+| One agent fails | Keep the successful result; run `partial`, with an explanation. |
+| Both agents fail | Run `failed`: "Both agents failed; no findings to combine." |
+| Planning or synthesis fails | Run `failed` with the reason; agent findings stay visible. |
+| An agent stops during a tool | That tool call gets a `tool.failed` event ("agent stopped before this tool finished"). |
 
-Use `queued`, `running`, `completed`, `partial`, and `failed` for overall status as appropriate. Use `planning`, `agents`, `synthesis`, and `done` for workflow phases. The dashboard should fetch a full snapshot about once per second.
-
-## Integration & Deployment · Meeting 3
-
-- [ ] Merge the team implementations and confirm matching contracts.
-- [ ] Configure agent addresses, model settings, and server-side credentials.
-- [ ] Build and run each service in its own container.
-- [ ] Connect the backend, both agents, and dashboard.
-- [ ] Verify concurrent requests, start/completion/failure events, sources, and artifacts.
-- [ ] Deploy on Akash and check the actual public application.
-- [ ] Record working launch instructions and rehearse one complete question.
-
-Choose one presentation question with the teams and confirm which sources and artifacts are expected. Check both the successful path and an agent-failure case before the presentation; use actual provider/tool outputs for the full application walkthrough.
-
-No container definitions, deployment files, or hosted application currently exist in this repository.
-
-## Four-Meeting Roadmap
-
-| Meeting | Team C's backend work |
-| :--- | :--- |
-| **1 · Foundations** | Agree contracts; build initial query/run routes and independent checks. |
-| **2 · Development** | Build planning, concurrent requests, synthesis, state tracking, and activity collection. |
-| **3 · Integration** | Connect both agents and dashboard; verify real outputs; deploy on Akash; rehearse. |
-| **4 · Presentation** | Explain the architecture and run the complete application. |
+Overall status: `queued`, `running`, `completed`, `partial`, `failed`. Phases: `planning`, `agents`, `synthesis`, `done`.
 
 ## Definition of Success
 
-- [ ] One question produces two independent assignments.
-- [ ] Both agents run concurrently and return actual findings.
-- [ ] Tool activity appears while operations are still running.
-- [ ] Source links and text/code artifacts reach the dashboard.
-- [ ] Gemini produces a combined answer grounded in the returned evidence.
-- [ ] A failed tool or agent produces an understandable outcome.
-- [ ] The complete application runs in Docker on Akash.
+- [x] One question produces two independent assignments.
+- [x] Both agents run concurrently and return actual findings.
+- [x] Tool activity appears while operations are still running.
+- [x] Source links and text/code artifacts reach the dashboard.
+- [x] Gemini produces a combined answer grounded in the returned evidence.
+- [x] A failed tool or agent produces an understandable outcome.
+- [ ] The complete application runs in Docker on Akash. Images and SDL are ready ([deploy guide](../deploy/README.md)); the live deployment needs your registry and Akash account.
 
-Team C should coordinate shared-interface changes and integration. Use branches such as `team-c/orchestration` or `team-c/dashboard` when implementation begins. The [main README](../README.md#meeting-4--joint-presentation) contains the presentation agenda.
+All but the last were checked on the full Docker stack with `scripts/smoke_run.py`, including a stopped agent (`partial`) and a stopped sandbox.
+
+## Known Limits (accepted)
+
+- `/internal/runs/{id}/events` has no authentication: anyone who can reach the backend can post events to a run whose IDs they know.
+- History is lost on restart, and memory grows with every run (fine for a demo).

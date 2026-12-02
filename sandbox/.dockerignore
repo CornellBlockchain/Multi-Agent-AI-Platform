@@ -1,0 +1,9 @@
+# Never copy local secrets or caches into the image.
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store

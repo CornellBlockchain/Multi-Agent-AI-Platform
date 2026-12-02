@@ -1,5 +1,7 @@
 # Team C Backend (FastAPI) Implementation Plan
 
+> **Status:** Tasks 1–5 and 7 are implemented (see [README.md](README.md)). Task 6 (SSE) was skipped: the dashboard polls `GET /api/runs/{id}` every second. The temporary `call_gemini` in Task 3 became the backend's permanent copy of the shared convention (see [shared/README.md](../shared/README.md#shared-gemini-calling-convention)), with retries and the v1beta API added.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A FastAPI coordinator that turns one question into two agent assignments, calls the Research and Developer agents concurrently, collects their live tool events, synthesizes one answer with Gemini, and streams the run state to the dashboard.

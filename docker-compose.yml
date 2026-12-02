@@ -1,13 +1,16 @@
-# Each team's service has its own profile so it can be turned on or off.
-#   Everything:          docker compose --profile all up --build
-#   Pick services:       docker compose --profile backend --profile research up --build
-#   Stop one service:    docker compose stop developer
-# Services without their profile enabled are simply not started.
+# The whole application:  docker compose up --build        → http://localhost:8000
+# Some services only:     docker compose up --build backend research
+# Stop one service:       docker compose stop developer
+#
+# Keys live in each service's .env file (python3 scripts/setup_env.py creates
+# them from the .env.example files). The settings under `environment:` are how
+# the containers reach each other, so they win over the .env files.
 
 services:
   backend:
-    build: ./backend
-    profiles: ["backend", "all"]
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     ports: ["8000:8000"]
     env_file:
       - path: ./backend/.env
@@ -15,28 +18,43 @@ services:
     environment:
       RESEARCH_AGENT_URL: http://research:8000
       DEVELOPER_AGENT_URL: http://developer:8000
+      CALLBACK_BASE_URL: http://backend:8000   # where the agents post live tool events
+      DASHBOARD_DIR: /srv/dashboard            # the dashboard built into the image
+    depends_on: [research, developer]
 
   research:
     build: ./agents/research
-    profiles: ["research", "agents", "all"]
     ports: ["8001:8000"]
     env_file:
       - path: ./agents/research/.env
         required: false
     environment:
-      BACKEND_URL: http://backend:8000
+      # The demo notes bundled in the image. To search your own notes instead,
+      # add `volumes: ["/path/to/notes:/course-notes:ro"]` and set this to /course-notes.
+      COURSE_NOTES_DIR: /srv/course_notes_demo
 
   developer:
     build: ./agents/developer
-    profiles: ["developer", "agents", "all"]
     ports: ["8002:8000"]
     env_file:
       - path: ./agents/developer/.env
         required: false
     environment:
-      BACKEND_URL: http://backend:8000
+      SANDBOX_URL: http://sandbox:8000
+    networks: [default, sandbox]
+    depends_on: [sandbox]
 
-  frontend:
-    build: ./frontend
-    profiles: ["frontend", "all"]
-    ports: ["3000:80"]
+  sandbox:
+    build: ./sandbox
+    # Only on the internal network: no published port and no internet access,
+    # so only the developer agent can reach it and programs cannot reach out.
+    networks: [sandbox]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,exec,size=128m
+    mem_limit: 1g
+    pids_limit: 256
+
+networks:
+  sandbox:
+    internal: true

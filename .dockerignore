@@ -1,24 +1,25 @@
-# Secret API keys and environment files
-.env
-.env.*
-!.env.example
+# Build context of backend/Dockerfile (docker build -f backend/Dockerfile .).
+# The agents and the sandbox build from their own folders, with their own
+# .dockerignore files.
 
-# Python virtual environments
-.venv/
-venv/
+# Secrets and local settings, at any depth
+**/.env
+**/.env.*
 
-# Python generated files
-__pycache__/
-*.pyc
-.pytest_cache/
+# Dependencies, build output and caches
+**/node_modules
+frontend/dist
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
 
-# Git files
-.git/
-.gitignore
-
-# IDE and OS files
+# Not needed by the backend image
+.git
+agents/
+sandbox/
+deploy/
+scripts/
+**/.DS_Store
 .vscode/
-.DS_Store
-
-# Local tests
-test_*.py

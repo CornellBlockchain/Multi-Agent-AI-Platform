@@ -1,0 +1,10 @@
+# Never copy local secrets or caches into the image: it may be pushed to a
+# public registry for Akash.
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store

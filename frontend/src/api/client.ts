@@ -1,4 +1,4 @@
-import type { CreateRunResponse, RunState } from "../types";
+import type { CreateRunResponse, RunState, Setup } from "../types";
 
 /**
  * Everything the dashboard needs from the backend. The real HTTP client and
@@ -7,7 +7,8 @@ import type { CreateRunResponse, RunState } from "../types";
  */
 export interface Backend {
   readonly kind: "http" | "mock";
-  health(signal?: AbortSignal): Promise<void>;
+  /** Resolves with what each service still needs, or null if the backend did not say. */
+  health(signal?: AbortSignal): Promise<Setup | null>;
   createRun(query: string, signal?: AbortSignal): Promise<CreateRunResponse>;
   getRun(runId: string, signal?: AbortSignal): Promise<RunState>;
 }
@@ -94,7 +95,8 @@ export function createHttpBackend(baseUrl = ""): Backend {
   return {
     kind: "http",
     async health(signal) {
-      await request<unknown>("/api/health", { method: "GET" }, signal);
+      const body = await request<unknown>("/api/health", { method: "GET" }, signal);
+      return readSetup(body);
     },
     async createRun(query, signal) {
       const body = await request<CreateRunResponse>(
@@ -127,4 +129,17 @@ export function normalizeRun(run: RunState): RunState {
     final_answer: run.final_answer ?? null,
     error: run.error ?? null,
   };
+}
+
+/** The `setup` part of a health response, or null when it is missing or malformed. */
+export function readSetup(body: unknown): Setup | null {
+  const setup = (body as { setup?: unknown } | null)?.setup;
+  if (!setup || typeof setup !== "object") return null;
+  const out: Partial<Setup> = {};
+  for (const name of ["backend", "research", "developer"] as const) {
+    const s = (setup as Record<string, unknown>)[name] as { reachable?: unknown; missing?: unknown } | undefined;
+    if (!s || typeof s.reachable !== "boolean" || !Array.isArray(s.missing)) return null;
+    out[name] = { reachable: s.reachable, missing: s.missing.filter((m): m is string => typeof m === "string") };
+  }
+  return out as Setup;
 }

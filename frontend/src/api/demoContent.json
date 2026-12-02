@@ -1,0 +1,90 @@
+{
+  "_about": "Canned content for the scripted ?demo run of the demo question (README 'Meeting 4'). Tool outputs are copied from real runs of the agents (course notes, arXiv, the HNSW PDF, the pgvector README, the DuckDB snapshot) or produced by the programs in scripts/fake_gemini.py; the summaries and the answer are what scripts/fake_gemini.py writes from those findings, so both keyless demos tell the same story.",
+  "PLAN": {
+    "research": "Explain why an ordinary B-tree database index cannot answer nearest-neighbour queries over 768-dimension text embeddings, using the course notes on indexes, and how HNSW (Hierarchical Navigable Small World graphs) solves it, using the original HNSW paper (read its PDF) and Wikipedia.",
+    "developer": "Time an exact brute-force nearest-neighbour search in C++ at a few dataset sizes of 768-dimension vectors and extrapolate to 1 million; estimate in Python the memory for 1 million 768-dimension float32 embeddings plus an HNSW index (M=16); compare facebookresearch/faiss, pgvector/pgvector, milvus-io/milvus, qdrant/qdrant and chroma-core/chroma in the GitHub snapshot; and read pgvector's README for its setup SQL."
+  },
+  "RESEARCH_SOURCES": [
+    {
+      "title": "03_databases.md",
+      "url": null
+    },
+    {
+      "title": "Hierarchical navigable small world",
+      "url": "https://en.wikipedia.org/?curid=76162223"
+    },
+    {
+      "title": "Vector database",
+      "url": "https://en.wikipedia.org/?curid=74020014"
+    },
+    {
+      "title": "Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs",
+      "url": "http://arxiv.org/abs/1603.09320v4"
+    },
+    {
+      "title": "Three Algorithms for Merging Hierarchical Navigable Small World Graphs",
+      "url": "http://arxiv.org/abs/2505.16064v1"
+    },
+    {
+      "title": "PDF: Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs",
+      "url": "https://arxiv.org/pdf/1603.09320v4"
+    }
+  ],
+  "DEVELOPER_SOURCES": [
+    {
+      "title": "GitHub repos snapshot 2026-11-13",
+      "url": null
+    },
+    {
+      "title": "GitHub - pgvector/pgvector: Open-source vector similarity search for Postgres",
+      "url": "https://github.com/pgvector/pgvector"
+    }
+  ],
+  "RESEARCH_ARTIFACTS": [
+    {
+      "name": "Course notes passages",
+      "content": "[03_databases.md > Indexes and B-Trees] (score 7.447)\nA database index helps locate matching rows without scanning an entire table. B-tree-family indexes organize keys in an ordered structure, which makes range queries and exact lookups efficient for many workloads. Indexes also create storage and update overhead."
+    },
+    {
+      "name": "arXiv: Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs",
+      "content": "Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs\nAuthors: Yu. A. Malkov, D. A. Yashunin\nPDF: https://arxiv.org/pdf/1603.09320v4\n\nWe present a new approach for the approximate K-nearest neighbor search based on navigable small world graphs with controllable hierarchy (Hierarchical NSW, HNSW). The proposed solution is fully graph-based, without any need for additional search structures, which are typically used at the coarse search stage of the most proximity graph techniques. Hierarchical NSW incrementally builds a multi-layer structure consisting from hierarchical set of proximity graphs (layers) for nested subsets of the stored elements. The maximum layer in which an element is present is selected randomly with an exponentially decaying probability distribution. This allows producing graphs similar to the previously studied Navigable Small World (NSW) structures while additionally having the links separated by their characteristic distance scales. Starting search from the upper layer together with utilizing the scale separation boosts the performance compared to NSW and allows a logarithmic complexity scaling. Additional employment of a heuristic for selecting proximity graph neighbors significantly increases performance at high recall and in case of highly clustered data. Performance evaluation has demonstrated that the proposed general metric space search index is able to strongly outperform previous opensource state-of-the-art vector-only approaches. Similarity of the algorithm to the skip list structure allows straightforward balanced distributed implementation."
+    },
+    {
+      "name": "arXiv: Three Algorithms for Merging Hierarchical Navigable Small World Graphs",
+      "content": "Three Algorithms for Merging Hierarchical Navigable Small World Graphs\nAuthors: Alexander Ponomarenko\nPDF: https://arxiv.org/pdf/2505.16064v1\n\nThis paper addresses the challenge of merging hierarchical navigable small world (HNSW) graphs, a critical operation for distributed systems, incremental indexing, and database compaction. We propose three algorithms for this task: Naive Graph Merge (NGM), Intra Graph Traversal Merge (IGTM), and Cross Graph Traversal Merge (CGTM). These algorithms differ in their approach to vertex selection and candidate collection during the merge process. We conceptualize graph merging as an iterative process with four key steps: processing vertex selection, candidate collection, neighborhood construction, and information propagation. Our experimental evaluation on the SIFT1M dataset demonstrates that IGTM and CGTM significantly reduce computational costs compared to naive approaches, requiring up to 70\\% fewer distance computations while maintaining comparable search accuracy. Surprisingly, IGTM outperforms CGTM in efficiency, contrary to our initial expectations. The proposed algorithms enable efficient consolidation of separately constructed indices, supporting critical operations in modern vector databases and retrieval systems that rely on HNSW for similarity search."
+    },
+    {
+      "name": "PDF text: Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs",
+      "content": "Page 1\nIEEE TRANSACTIONS ON JOURNAL NAME,  MANUSCRIPT ID 1 \n \nEfficient and robust approximate nearest \nneighbor search using Hierarchical Navigable \nSmall World graphs \nYu. A. Malkov, D. A. Yashunin \nAbstract — We present a new approach for the approximate K-nearest neighbor search based on navigable small world \ngraphs with controllable hierarchy (Hierarchical NSW, HNSW). The proposed solution is fully graph-based, without any need for \nadditional search structures, which are typically used at the coarse search stage of the most proximity graph techniques. \nHierarchical NSW incrementally builds a multi-layer structure consisting from hierarchical set of proximity graphs (layers) for \nnested subsets of the stored elements. The maximum layer in which an element is present is selected randomly with an \nexponentially decaying probability distribution. This allows producing graphs similar to the previously studied Navigable Small \nWorld (NSW) structures while additionally having the links separated by their characteristic distance scales. Starting search \nfrom the upper layer together with utilizing the scale separation boosts the performance compared to NSW and allows a \nlogarithmic complexity scaling. Additional employment of a heuristic for selecting proximity graph neighbors significantly \nincreases performance at high recall and in case of highly clustered data. Performance evaluation has demonstrated that the \nproposed general metric space search index is able to strongly outperform previous opensource state-of-the-art vector-only \napproaches. Similarity of the algorithm to the skip list structure allows straightforward balanced distributed implementation. \nIndex Terms — Graph and tree search strategies, Artificial Intelligence, Information Search and Retrieval, Info\n..."
+    }
+  ],
+  "DEVELOPER_ARTIFACTS": [
+    {
+      "name": "Query result (5 rows)",
+      "content": "full_name,language,stars,forks,license,last_push\nmilvus-io/milvus,Go,46654,4328,Apache-2.0,2026-11-13\nfacebookresearch/faiss,C++,41614,4632,MIT,2026-11-13\nqdrant/qdrant,Rust,35540,2814,Apache-2.0,2026-11-13\nchroma-core/chroma,Rust,29681,2602,Apache-2.0,2026-11-13\npgvector/pgvector,C,23670,1393,NOASSERTION,2026-11-13\n"
+    },
+    {
+      "name": "Python program",
+      "content": "n, d = 1_000_000, 768\nM = 16  # HNSW links per vector (the default in pgvector and FAISS)\nfloat32 = n * d * 4\nfloat16 = n * d * 2\ngraph = n * 2 * M * 4  # layer-0 neighbour ids, 4 bytes each; upper layers add about 1/M more\nrows = [\n    (\"float32 vectors\", float32),\n    (\"float16 vectors\", float16),\n    (\"HNSW graph links (M=16)\", graph),\n    (\"float32 + HNSW graph\", float32 + graph),\n]\nprint(f\"{'item':<26}{'GiB':>8}\")\nfor name, size in rows:\n    print(f\"{name:<26}{size / 2**30:>8.2f}\")\n"
+    },
+    {
+      "name": "Python output",
+      "content": "Exit code 0\n\nstdout:\nitem                           GiB\nfloat32 vectors               2.86\nfloat16 vectors               1.43\nHNSW graph links (M=16)       0.12\nfloat32 + HNSW graph          2.98\n\n\nstderr:\n(empty)"
+    },
+    {
+      "name": "C++ program",
+      "content": "#include <chrono>\n#include <cstdio>\n#include <random>\n#include <vector>\n\n// Exact nearest neighbour by scanning every vector: the cost an index avoids.\nint main() {\n    const int dim = 768, queries = 5, max_n = 40000;  // 40,000 x 768 floats = 123 MB\n    std::mt19937 rng(42);\n    std::normal_distribution<float> dist;\n    std::vector<float> data((size_t)max_n * dim);\n    for (auto& x : data) x = dist(rng);\n    std::vector<float> q(dim);\n\n    std::printf(\"%10s %14s\\n\", \"vectors\", \"ms per query\");\n    double last_ms = 0;\n    for (int n : {10000, 20000, 40000}) {\n        double total = 0;\n        for (int t = 0; t < queries; ++t) {\n            for (auto& x : q) x = dist(rng);\n            auto start = std::chrono::steady_clock::now();\n            float best = 1e30f;\n            for (int i = 0; i < n; ++i) {\n                const float* v = &data[(size_t)i * dim];\n                float d = 0;\n                for (int j = 0; j < dim; ++j) { float diff = v[j] - q[j]; d += diff * diff; }\n                if (d < best) best = d;\n            }\n            total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();\n            if (best < 0) return 1;\n        }\n        last_ms = total / queries;\n        std::printf(\"%10d %14.2f\\n\", n, last_ms);\n    }\n    std::printf(\"%10d %14.0f  (extrapolated: time grows linearly with the vectors)\\n\", 1000000, last_ms * 25);\n}\n"
+    },
+    {
+      "name": "C++ program output",
+      "content": "   vectors   ms per query\n     10000           4.22\n     20000           8.44\n     40000          16.87\n   1000000            422  (extrapolated: time grows linearly with the vectors)\n"
+    },
+    {
+      "name": "Page text: GitHub - pgvector/pgvector: Open-source vector similarity search for Postgres",
+      "content": "pgvector\n\nOpen-source vector similarity search for Postgres\n\nStore your vectors with the rest of your data. Supports:\n\nexact and approximate nearest neighbor search\nsingle-precision, half-precision, binary, and sparse vectors\nL2 distance, inner product, cosine distance, L1 distance, Hamming distance, and Jaccard distance\nany language with a Postgres client\n\nPlus ACID compliance, point-in-time recovery, JOINs, and all of the other great features of Postgres\n\nHave a lot of vectors? Use quantization to scale\n\nGetting Started\n\nEnable the extension (do this once in each database where you want to use it)\n\nCREATE EXTENSION vector;\n\nCreate a vector column with 3 dimensions\n\nCREATE TABLE items (id bigserial PRIMARY KEY, embedding vector(3));\n\nInsert vectors\n\nINSERT INTO items (embedding) VALUES ('[1,2,3]'), ('[4,5,6]');\n\nGet the nearest neighbors by L2 distance\n\nSELECT * FROM items ORDER BY embedding <-> '[3,1,2]' LIMIT 5;"
+    }
+  ],
+  "RESEARCH_SUMMARY": "**Why a B-tree cannot help.** The course notes describe B-tree-family indexes as an\nordered structure that makes exact lookups and range queries efficient (03_databases.md).\nNearest-neighbour search over embeddings asks \"which vectors are closest?\", and 768-dimension\nvectors have no single order that keeps close vectors next to each other, so a B-tree cannot\nnarrow the search.\n\n**How HNSW solves it.** The HNSW paper (Malkov and Yashunin) builds a multi-layer structure of\nproximity graphs: upper layers are sparse long-range links, lower layers are dense local links.\nA search starts at the top layer and greedily moves to closer neighbours, descending layer by\nlayer, which gives logarithmic search complexity (arXiv 1603.09320; Wikipedia: Hierarchical\nnavigable small world).",
+  "DEVELOPER_SUMMARY": "**Brute-force search (C++, measured in the sandbox):**\n\n```\n   vectors   ms per query\n     10000           4.22\n     20000           8.44\n     40000          16.87\n   1000000            422  (extrapolated: time grows linearly with the vectors)\n```\n\n**Memory for 1 million 768-dimension embeddings (Python, computed in the sandbox):**\n\n```\nitem                           GiB\nfloat32 vectors               2.86\nfloat16 vectors               1.43\nHNSW graph links (M=16)       0.12\nfloat32 + HNSW graph          2.98\n```\n\n**GitHub snapshot (DuckDB):** 5 rows. Columns: full_name, language, stars, forks, license, last_push\n\n**pgvector README:** Read GitHub - pgvector/pgvector: Open-source vector similarity search for Postgres; it shows `CREATE EXTENSION vector` and `CREATE INDEX ... USING hnsw`.",
+  "FINAL_ANSWER": "**Recommendation:** use **pgvector** if your project already runs PostgreSQL: it keeps the embeddings next to your rows and builds HNSW indexes with one SQL statement [S8]. Choose **FAISS** when you need the fastest in-process search, GPU support or many index types, and can manage the index yourself.\n\n### Why a B-tree cannot find nearest neighbours\n\nA B-tree keeps keys in order, which makes exact lookups and range queries fast [S1]. Embeddings have no single order that keeps close vectors together, so a B-tree cannot narrow a nearest-neighbour search: without a vector index every query scans every row.\n\n### How HNSW solves it\n\nHNSW links vectors into layered proximity graphs. A search starts on the sparse top layer, greedily moves to closer neighbours and descends layer by layer, so it visits a tiny fraction of the data with logarithmic search complexity [S4][S2].\n\n### Measured in the sandbox\n\nExact brute-force search in C++ (time per query grows linearly with the data):\n\n```\n   vectors   ms per query\n     10000           4.22\n     20000           8.44\n     40000          16.87\n   1000000            422  (extrapolated: time grows linearly with the vectors)\n```\n\nMemory for 1 million 768-dimension embeddings, computed in Python:\n\n```\nitem                           GiB\nfloat32 vectors               2.86\nfloat16 vectors               1.43\nHNSW graph links (M=16)       0.12\nfloat32 + HNSW graph          2.98\n```\n\n### FAISS, pgvector and the alternatives on GitHub\n\nFrom the GitHub snapshot [S7]:\n\n| full_name | language | stars | forks | license | last_push |\n|---|---|---|---|---|---|\n| milvus-io/milvus | Go | 46,654 | 4,328 | Apache-2.0 | 2026-11-13 |\n| facebookresearch/faiss | C++ | 41,614 | 4,632 | MIT | 2026-11-13 |\n| qdrant/qdrant | Rust | 35,540 | 2,814 | Apache-2.0 | 2026-11-13 |\n| chroma-core/chroma | Rust | 29,681 | 2,602 | Apache-2.0 | 2026-11-13 |\n| pgvector/pgvector | C | 23,670 | 1,393 | NOASSERTION | 2026-11-13 |\n\n### Next steps\n\n1. In PostgreSQL: `CREATE EXTENSION vector;` then add a `vector(768)` column [S8].\n2. Build the index: `CREATE INDEX ON items USING hnsw (embedding vector_cosine_ops);`.\n3. Compare recall and latency against the brute-force numbers above on your own data."
+}

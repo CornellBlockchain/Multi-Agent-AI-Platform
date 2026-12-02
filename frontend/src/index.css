@@ -1,43 +1,76 @@
 @import "tailwindcss";
-@import "@fontsource-variable/instrument-sans";
-@import "@fontsource-variable/source-serif-4";
+@import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
 
 /*
- * Design tokens. Charcoal workspace; teal = research lane, blue = developer
- * lane; amber is reserved for the primary action, focus, and "needs attention"
- * states. Status colour is always paired with an icon and a text label.
+ * Design tokens: an editorial, near-monochrome light theme. Flat surfaces with
+ * 1px hairline borders instead of shadows; one blueprint-blue accent carries
+ * all the emphasis (the primary action, links, running state, the developer
+ * lane). Mint marks completion; amber and red are kept for warnings and
+ * failures only, and every status colour is paired with an icon and a label.
  */
 @theme {
-  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Source Serif 4 Variable", ui-serif, Georgia, serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", monospace;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  --color-canvas: #1d2023;
-  --color-surface: #24282c;
-  --color-raised: #2b3035;
-  --color-line: #363c42;
-  --color-line-strong: #4a5158;
-  --color-ink: #e8eaec;
-  --color-ink-muted: #b0b7be;
-  --color-ink-faint: #8d969e;
+  /* Surfaces: canvas is the page and card surface, paper the nested tint,
+     stone the inset panel. No pure white anywhere. */
+  --color-canvas: #f9fafb;
+  --color-surface: #f9fafb;
+  --color-raised: #f4f5f7;
+  --color-paper: #f4f5f7;
+  --color-stone: #e6e8eb;
+  --color-line: #d1d4d9;
+  --color-line-strong: #b8bdc4;
 
-  --color-research: #2fb3a3;
-  --color-research-ink: #7fdccf;
-  --color-research-wash: #1f2e2d;
-  --color-developer: #5b93f0;
-  --color-developer-ink: #a5c4f7;
-  --color-developer-wash: #212a38;
+  /* Ink: primary text, secondary body text, and slate for metadata only. */
+  --color-ink: #16191c;
+  --color-ink-muted: #3e444b;
+  --color-ink-faint: #7b8187;
 
-  --color-amber: #e3a845;
-  --color-amber-ink: #f2cf8f;
-  --color-amber-wash: #3a3022;
-  --color-danger: #ef6b5f;
-  --color-danger-ink: #f6a69e;
-  --color-danger-wash: #3a2424;
+  /* The single accent. */
+  --color-accent: #1d52de;
+  --color-accent-hover: #1741b0;
+  --color-accent-wash: #edf1fc;
+  --color-mint: #00bc7d;
+  --color-mint-ink: #008a5e; /* the same green, dark enough (4.5:1) for icons */
+  --color-mint-wash: #e4f6ee;
+
+  /* Question highlights: one wash per owner, strong enough to read on canvas. */
+  --color-q-research: #e3e6ea;
+  --color-q-developer: #dae4fc;
+  --color-q-answer: #d3f0e3;
+
+  /* Lanes: research reads in ink, developer in the accent. */
+  --color-research: #1c2024;
+  --color-research-ink: #1c2024;
+  --color-research-wash: #f4f5f7;
+  --color-developer: #1d52de;
+  --color-developer-ink: #1d52de;
+  --color-developer-wash: #f4f5f7;
+
+  /* Functional states only. */
+  --color-amber: #b26a00;
+  --color-amber-ink: #8a5200;
+  --color-amber-wash: #fcf5e8;
+  --color-danger: #c93a2f;
+  --color-danger-ink: #a32d24;
+  --color-danger-wash: #fcefee;
+
+  /* The radius vocabulary: 10px controls, 14px cards, 18px hero panel. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
 
   --text-2xs: 0.75rem;
-  --text-2xs--line-height: 1.1rem;
+  --text-2xs--line-height: 1.125rem;
+
+  /* Motion: the same curves as src/motion/tokens.ts (ease-standard, ...). */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
 }
 
 @layer base {
@@ -45,7 +78,9 @@
     background: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
-    font-size: 15px;
+    font-feature-settings: "calt", "kern", "liga", "ss01";
+    font-size: 16px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -55,12 +90,12 @@
     background: var(--color-canvas);
   }
   :focus-visible {
-    outline: 2px solid var(--color-amber);
+    outline: 2px solid var(--color-accent);
     outline-offset: 2px;
-    border-radius: 4px;
+    border-radius: 6px;
   }
   ::selection {
-    background: color-mix(in oklab, var(--color-amber) 40%, transparent);
+    background: color-mix(in oklab, var(--color-accent) 22%, transparent);
   }
 }
 
@@ -77,34 +112,47 @@
     --lane-wash: var(--color-developer-wash);
   }
 
-  /* The synthesized answer reads as written prose, set apart from the UI. */
+  /* Small uppercase section label, like an editorial category. */
+  .eyebrow {
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-ink-faint);
+  }
+
+  /* The synthesized answer reads as an article. */
   .answer-prose {
-    font-family: var(--font-serif);
-    font-size: 1.0667rem;
-    line-height: 1.7;
+    font-size: 1rem;
+    line-height: 1.63;
     color: var(--color-ink);
-    max-width: 68ch;
+    max-width: 72ch;
     overflow-wrap: break-word;
   }
+  .answer-prose-sm {
+    font-size: 0.875rem;
+    line-height: 1.6;
+  }
   .answer-prose > * + * {
-    margin-top: 0.9em;
+    margin-top: 0.85em;
   }
   .answer-prose h1,
   .answer-prose h2,
   .answer-prose h3 {
-    font-family: var(--font-sans);
     font-weight: 600;
-    line-height: 1.3;
+    line-height: 1.33;
+    letter-spacing: -0.01em;
     margin-top: 1.4em;
   }
   .answer-prose h1 { font-size: 1.25rem; }
   .answer-prose h2 { font-size: 1.125rem; }
   .answer-prose h3 { font-size: 1rem; }
+  .answer-prose strong { font-weight: 600; }
   .answer-prose ul { list-style: disc; padding-left: 1.3em; }
   .answer-prose ol { list-style: decimal; padding-left: 1.3em; }
   .answer-prose li + li { margin-top: 0.3em; }
   .answer-prose a {
-    color: var(--color-amber-ink);
+    color: var(--color-accent);
     text-decoration: underline;
     text-decoration-thickness: 1px;
     text-underline-offset: 3px;
@@ -112,21 +160,22 @@
   .answer-prose code {
     font-family: var(--font-mono);
     font-size: 0.85em;
-    background: var(--color-surface);
-    padding: 0.1em 0.35em;
-    border-radius: 4px;
+    background: var(--color-paper);
+    border: 1px solid var(--color-line);
+    padding: 0.05em 0.35em;
+    border-radius: 6px;
   }
   .answer-prose pre {
     font-family: var(--font-mono);
     font-size: 0.8125rem;
     line-height: 1.55;
-    background: var(--color-canvas);
+    background: var(--color-paper);
     border: 1px solid var(--color-line);
-    border-radius: 6px;
+    border-radius: 10px;
     padding: 0.8rem 1rem;
     overflow-x: auto;
   }
-  .answer-prose pre code { background: none; padding: 0; }
+  .answer-prose pre code { background: none; border: 0; padding: 0; }
   .answer-prose blockquote {
     border-left: 2px solid var(--color-line-strong);
     padding-left: 1em;
@@ -136,7 +185,6 @@
     display: block;
     overflow-x: auto;
     border-collapse: collapse;
-    font-family: var(--font-sans);
     font-size: 0.875rem;
   }
   .answer-prose th,
@@ -147,6 +195,11 @@
   }
 }
 
+/*
+ * CSS-only motion: loops that run while something is live. Each one animates
+ * transform, opacity or a stroke offset only, and each is switched off (or
+ * made static) under prefers-reduced-motion below.
+ */
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
@@ -154,14 +207,129 @@
   animation: spin 0.9s linear infinite;
 }
 @keyframes row-settle {
-  from { background-color: color-mix(in oklab, var(--lane, var(--color-amber)) 22%, transparent); }
+  from { background-color: var(--color-accent-wash); }
   to { background-color: transparent; }
 }
 .row-settle {
-  animation: row-settle 1.2s ease-out;
+  animation: row-settle 1.2s var(--ease-standard);
+}
+
+/* Data moving along an active connector (hero pipeline). */
+@keyframes flow {
+  to { stroke-dashoffset: -12; }
+}
+.flow {
+  animation: flow 0.8s linear infinite;
+}
+
+/* A soft ring that spreads from a live marker. */
+@keyframes ping-ring {
+  0% { transform: scale(1); opacity: 0.5; }
+  80%, 100% { transform: scale(2.8); opacity: 0; }
+}
+/* The element must be positioned (relative or absolute) so the ring sits on it. */
+.ping::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  animation: ping-ring 1.6s var(--ease-standard) infinite;
+}
+
+/* The current workflow step breathes. */
+@keyframes step-pulse {
+  0% { transform: scale(0.85); opacity: 0.45; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+/* The element must be positioned, like .ping. */
+.step-pulse::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1.5px solid var(--color-accent);
+  animation: step-pulse 1.8s var(--ease-standard) infinite;
+}
+
+/* Indeterminate progress along the top edge of a running agent lane. */
+@keyframes indeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.lane-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 2px;
+  width: 34%;
+  background: var(--lane);
+  animation: indeterminate 1.5s var(--ease-standard) infinite;
+}
+
+/* Placeholder lines while the answer is being written. */
+@keyframes skeleton {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+.skeleton {
+  animation: skeleton 1.6s ease-in-out infinite;
+}
+
+/*
+ * The question, read part by part: each request gets a highlighter sweep in
+ * its owner's colour, one after another (--i is the part's order). The
+ * colours are registered properties, so a part the plan re-assigns changes
+ * colour smoothly instead of jumping.
+ */
+@property --q-bg {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+@property --q-line {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+.q-seg {
+  /* The underline layer comes first so it paints above the wash. */
+  background-image: linear-gradient(var(--q-line), var(--q-line)), linear-gradient(var(--q-bg), var(--q-bg));
+  background-repeat: no-repeat;
+  background-position: 0 100%, 0 0;
+  background-size: 0% 2px, 0% 100%;
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition:
+    background-size 560ms var(--ease-emphasized) calc(var(--i, 0) * 170ms),
+    --q-bg 400ms var(--ease-standard),
+    --q-line 400ms var(--ease-standard);
+}
+.q-lit .q-seg {
+  background-size: 100% 2px, 100% 100%;
+}
+/* Legend swatches: the same colours, always shown in full. */
+.q-swatch {
+  background-size: 100% 2px, 100% 100%;
+  transition: none;
+}
+.q-research { --q-bg: var(--color-q-research); --q-line: var(--color-ink-muted); }
+.q-developer { --q-bg: var(--color-q-developer); --q-line: var(--color-accent); }
+.q-answer { --q-bg: var(--color-q-answer); --q-line: var(--color-mint-ink); }
+.q-context { --q-bg: transparent; --q-line: var(--color-line-strong); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
   .row-settle { animation: none; }
+  .flow { animation: none; }
+  .ping::after,
+  .step-pulse::before { animation: none; opacity: 0; }
+  .lane-progress { animation: none; width: 100%; opacity: 0.35; }
+  .skeleton { animation: none; opacity: 0.7; }
+  .q-seg { transition: none; }
 }

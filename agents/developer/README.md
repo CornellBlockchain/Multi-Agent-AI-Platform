@@ -1,73 +1,70 @@
 # Team B · Developer Agent
 
-[Project overview](../../README.md) · [Shared interface plan](../../shared/README.md)
+[Project overview](../../README.md) · [Shared interface](../../shared/README.md) · [Code sandbox](../../sandbox/README.md)
 
-**Status: planning only.** This folder contains this guide. All tools, the agent service, Gemini access, and event reporting still need implementation.
+**Status: implemented.** Gemini reads the backend's assignment, chooses among seven developer tools, and writes a summary of what was actually inspected, queried or run. Every tool call is reported to the backend live and again in the final result.
 
-## Goal & Ownership
+## How It Works
 
-Build a service that finds repositories, reads technical material, inspects code, and returns useful execution or data results. Own the developer agent and its six tools. Team C will combine its findings with the research agent's evidence.
+| File | Role |
+| :--- | :--- |
+| `app.py` | `GET /health`, `POST /execute`; the Gemini tool loop (10 turns, 100 s budget, last turn forced to answer) |
+| `tools.py` | The tool registry (`TOOLS`, `TOOL_DECLARATIONS`) and `run_tool`, which records one `tool.started` and exactly one terminal event per call |
+| `callbacks.py` | `LiveEventLog`: each recorded event is also POSTed to the task's `context.callback_url` |
+| `data/` | The DuckDB dataset: a 2026-11-13 snapshot of ~1,700 popular GitHub repositories (rebuild with `data/build_repos.py`) |
 
-## Start Here
+## Tools
 
-1. Read the [proposed task and result fields](../../shared/README.md#task-and-result-fields). Agree the contract with Teams A and C in Meeting 1.
-2. Build a minimal agent service that accepts an assignment and returns its run/task identifiers with a structured result.
-3. Implement GitHub search with actual queries and provider responses.
-4. Connect completed tools to Gemini using the agreed shared calling interface.
-5. Complete repository analysis, browsing, execution, and data queries; check them independently before Meeting 3.
+| Tool | Does | Notes |
+| :--- | :--- | :--- |
+| `github_search` | Search repositories | Needs `GITHUB_TOKEN`; at most 2 calls per task |
+| `repo_overview` | README, folder outline and file tree of one repository | Pass `path` to list one folder of a big repository |
+| `read_repo_file` | Source of one file | Capped at 12,000 characters |
+| `playwright_browse` | Visible text of a public page in headless Chromium | Private and local addresses are refused, including after redirects |
+| `duckdb_query` | One read-only SQL query on the repository snapshot | No files, network or settings changes from SQL; 10 s limit |
+| `python_execution` | Run a Python program (standard library only) | Runs in the [code sandbox](../../sandbox/README.md) |
+| `run_cpp` | Compile (g++ -std=c++17 -O2) and run a C++ program | Runs in the code sandbox |
 
-Keep the implementation understandable: ordinary async functions, clear tool descriptions, and simple result dictionaries.
+**Code execution** goes to the separate sandbox service (`SANDBOX_URL`). The sandbox holds no API keys; it runs each program in a fresh directory, as an unprivileged user, under memory, process, file and time limits (Python 10 s; C++ 20 s to compile, 10 s to run). The tools report compile errors, crashes (e.g. exit 134 = signal 6), timeouts and cut-off output as results, and report an unreachable or busy sandbox as a tool failure.
 
-**First working checkpoint:** One question goes through Gemini to GitHub search and returns actual repository links, the assigned identifiers, and matching start/completion events. Change the query and verify that the results reflect the new input. Check this locally before adding more tools.
+## Run and Test
 
-## Tool TODOs
+With the whole stack: `docker compose up --build` from the repository root. On its own:
 
-All functions below are proposed responsibilities, not existing implementations.
+```bash
+cd agents/developer
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+playwright install chromium        # the browser for playwright_browse
+cp .env.example .env               # GEMINI_API_KEY, GITHUB_TOKEN, SANDBOX_URL
+# code execution needs the sandbox running:
+docker build -t mas-sandbox ../../sandbox && docker run --rm -p 127.0.0.1:8003:8000 mas-sandbox
+#   ...and SANDBOX_URL=http://localhost:8003 in .env
+uvicorn app:app --reload --port 8002
 
-| Tool | Input | TODO | Completion criteria |
-| :--- | :--- | :--- | :--- |
-| **GitHub search** | Repository query | Search repository metadata using the provider API. | Return relevant names, descriptions, and repository URLs. |
-| **Playwright browsing** | Page address | Retrieve a page with async browser automation and extract readable content. | Return the actual page text, title, and final source URL. |
-| **Python execution** | Python program | Run it in a separate container with an execution timeout. | Return actual stdout, stderr, exit status, and timeout information. |
-| **C++ execution** | C++ program | Compile and run it in a separate container with time limits. | Return compiler output, runtime output, exit status, and measured duration. |
-| **DuckDB** | Read-only query | Choose the dataset, load it, and query it. | Return column names and a bounded row list that supports the finding. |
-| **Repository analysis** | Repository identifier | Retrieve the README, file tree, and relevant files. | Explain inspected code with references to repository paths or URLs. |
+python -m pytest                   # offline: 161 tests, GitHub/Gemini/sandbox faked
+python -m pytest -m live           # real GitHub, pages and sandbox (needs keys / SANDBOX_URL)
+python -m pytest -m prompt         # real Gemini chooses tools (costs calls)
+```
 
-Choose a small dataset for DuckDB and simple successful/failing Python and C++ programs before starting those tools in Meeting 2. No datasets or execution environment are included.
+| Setting | Purpose |
+| :--- | :--- |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini access (default model `gemini-flash-lite-latest`) |
+| `GITHUB_TOKEN` | GitHub search, repository overview, file reading |
+| `SANDBOX_URL` | The code sandbox (`http://sandbox:8000` in compose) |
+| `AGENT_BUDGET_S`, `GEMINI_TIMEOUT_S` | Time limits (100 s per task, 30 s per Gemini call) |
 
-Use the [shared tool-result fields](../../shared/README.md#tool-results-and-live-activity) for every tool. Register a tool with Gemini after it works independently.
-
-## Agent Behavior to Implement
-
-- Accept the developer instruction supplied by the backend.
-- Let Gemini choose relevant completed tools and summarize their results.
-- Distinguish repository discovery from code inspection and actual execution.
-- Cite inspected repositories/files; return code and execution output as portable text artifacts.
-- Return the assigned identifiers, outcome, findings, and activity log.
-
-Handle empty searches, unavailable pages, compilation errors, and execution timeouts clearly. Do not report successful execution or performance measurements without corresponding tool output.
-
-## Live Activity & Credentials
-
-Implement the [planned event lifecycle](../../shared/README.md#tool-results-and-live-activity): announce a tool before its work begins, then report completion or failure. Useful messages include “Searching GitHub,” “Compiling C++,” and “Execution completed.”
-
-During Meetings 1–2, check event payloads and logs locally. Connect activity callbacks to Team C only in Meeting 3.
-
-When creating the service, keep Gemini and provider keys in ignored local configuration or environment variables. Add version-control and container-build exclusions before storing local keys. No key files or exclusion rules are currently provided.
-
-## Meeting 3 Handoff
-
-Prepare the [shared handoff items](../../shared/README.md#meeting-3-handoff), including how to start the agent, its setting names, successful/failed task results, and matching activity events. Include instructions for the selected dataset and execution containers. Team C should be able to call the agent without changing its internal tool code.
+The Docker image installs Chromium with `playwright install --with-deps`. The browser runs inside the developer container; the sandbox does not need one.
 
 ## Finish Checklist
 
-- [ ] All six tools operate on actual inputs and return actual results.
-- [ ] Different searches return relevant repositories and inspected sources.
-- [ ] Code executes in isolation with clear compiler/runtime errors and timeouts.
-- [ ] Gemini can choose completed tools and describe what was actually inspected or run.
-- [ ] Results follow the agreed contract and preserve assigned identifiers.
-- [ ] Start events occur before tool completion; failures have clear terminal messages.
-- [ ] In Meeting 3, the containerized agent returns findings and live events to Team C.
+- [x] All seven tools operate on actual inputs and return actual results.
+- [x] Different searches return relevant repositories and inspected sources.
+- [x] Code executes in isolation with clear compiler/runtime errors and timeouts (sandbox service; `sandbox/test_app.py`).
+- [x] Gemini can choose completed tools and describe what was actually inspected or run.
+- [x] Results follow the agreed contract and preserve assigned identifiers.
+- [x] Start events occur before tool completion; failures have clear terminal messages.
+- [x] The containerized agent returns findings and live events to Team C (`scripts/smoke_run.py`).
 
 ## Four-Meeting Milestones
 
@@ -77,5 +74,3 @@ Prepare the [shared handoff items](../../shared/README.md#meeting-3-handoff), in
 | **2 · Development** | Complete browsing, Python/C++, DuckDB, and repository analysis independently. |
 | **3 · Integration** | Connect to Team C in Docker; verify artifacts, errors, and live activity on Akash. |
 | **4 · Presentation** | Explain the developer pipeline and show its contribution to the combined answer. |
-
-Use branches such as `team-b/repository-analysis` when implementation begins. Coordinate shared-interface changes with Team C and affected consumers.

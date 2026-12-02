@@ -79,10 +79,23 @@ def stub_tool(monkeypatch, result=None, error=None):
     )
 
 
-def test_health():
+def test_health(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setenv("SANDBOX_URL", "x")
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "agent": "developer"}
+    assert response.json() == {"status": "ok", "agent": "developer", "missing": []}
+
+
+def test_health_names_missing_settings_without_values(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setenv("SANDBOX_URL", "x")
+    monkeypatch.delenv("GEMINI_API_KEY")
+    body = client.get("/health").json()
+    assert body["missing"] == ["GEMINI_API_KEY"]
+    assert "x" not in str(body)
 
 
 def test_execute_echoes_identifiers_and_returns_findings(monkeypatch):
@@ -242,7 +255,7 @@ def test_missing_gemini_key_is_reported(monkeypatch):
     body = client.post("/execute", json=TASK).json()
 
     assert body["status"] == "failed"
-    assert body["error"] == "GEMINI_API_KEY not set!"
+    assert body["error"] == "GEMINI_API_KEY is not set in agents/developer/.env"
 
 
 def test_unknown_tool_from_gemini_does_not_crash(monkeypatch):
@@ -295,8 +308,10 @@ PUBLIC_URL = "https://8.8.8.8/docs"
 
 
 class FakePage:
-    def __init__(self, text="Install with pip.", final_url=PUBLIC_URL, status=200, goto_error=None):
+    def __init__(self, text="Install with pip.", final_url=PUBLIC_URL, status=200, goto_error=None,
+                 main_text=""):
         self.text = text
+        self.main_text = main_text  # what the article/main element holds, if any
         self.url = final_url
         self.status = status
         self.goto_error = goto_error
@@ -320,6 +335,9 @@ class FakePage:
 
     async def inner_text(self, selector):
         return self.text
+
+    async def evaluate(self, script):
+        return self.main_text
 
 
 def stub_browser(monkeypatch, page):
@@ -368,6 +386,19 @@ def test_browse_returns_title_text_and_final_url(monkeypatch):
     assert result["sources"] == [{"title": "DuckDB docs", "url": "https://8.8.8.8/final"}]
     assert result["artifacts"][0]["content"] == "Install with pip."
     assert browser.closed
+
+
+def test_browse_prefers_the_main_content_over_the_whole_page(monkeypatch):
+    stub_browser(monkeypatch, FakePage(text="Sign in  Pricing  README text", main_text="README text"))
+    assert browse()["artifacts"][0]["content"] == "README text"
+
+
+def test_prompt_only_mentions_available_tools():
+    without_github = service.system_prompt(["duckdb_query", "playwright_browse"])
+    assert "repo_overview" not in without_github and "snapshot" in without_github
+    assert "run_cpp" not in without_github
+    with_all = service.system_prompt(list(tools.TOOLS))
+    assert "repo_overview" in with_all and "run_cpp" in with_all
 
 
 def test_browse_cuts_long_pages_and_says_so(monkeypatch):
@@ -429,3 +460,88 @@ def test_browse_failures_close_the_browser_with_a_clear_message(monkeypatch, err
     with pytest.raises(ToolError, match=message):
         browse()
     assert browser.closed
+
+
+# --- live events (callbacks.py) ------------------------------------------------
+
+def capture_callbacks(monkeypatch):
+    """Send the agent's event callbacks to a list instead of the network."""
+    import json as _json
+
+    import httpx
+
+    import callbacks
+
+    posted = []
+    real = httpx.AsyncClient
+
+    def handler(request):
+        posted.append((str(request.url), _json.loads(request.content)))
+        return httpx.Response(200, json={"accepted": True})
+
+    monkeypatch.setattr(
+        callbacks.httpx, "AsyncClient",
+        lambda *a, **k: real(transport=httpx.MockTransport(handler), **k),
+    )
+    return posted
+
+
+CALLBACK = "http://backend:8000/internal/runs/run-1/events"
+
+
+def test_events_are_posted_to_the_callback_url(monkeypatch):
+    stub_tool(monkeypatch, result=TOOL_RESULT)
+    posted = capture_callbacks(monkeypatch)
+
+    body = client.post("/execute", json={**TASK, "context": {"callback_url": CALLBACK}}).json()
+
+    assert body["status"] == "completed"
+    assert {url for url, _ in posted} == {CALLBACK}
+    # Every event in the final result was also delivered live, unchanged.
+    assert sorted(e["event_id"] for _, e in posted) == sorted(e["event_id"] for e in body["events"])
+    assert {e["type"] for _, e in posted} == {"tool.started", "tool.completed"}
+
+
+def test_gemini_never_sees_the_callback_url(monkeypatch, default_gemini):
+    stub_tool(monkeypatch, result=TOOL_RESULT)
+    capture_callbacks(monkeypatch)
+
+    client.post("/execute", json={**TASK, "context": {"callback_url": CALLBACK, "query": "original question"}})
+
+    first_prompt = default_gemini[0][0].parts[0].text
+    assert "callback" not in first_prompt
+    assert "original question" in first_prompt
+
+
+def test_browse_reports_a_browser_that_cannot_start(monkeypatch, capsys):
+    """Without Chromium installed, launch() raises; the tool must say so plainly."""
+    from playwright.async_api import Error as PlaywrightError
+
+    async def launch(headless):
+        raise PlaywrightError("Executable doesn't exist at /ms-playwright/chromium/chrome")
+
+    class FakePlaywright:
+        chromium = SimpleNamespace(launch=launch)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(tools, "async_playwright", FakePlaywright)
+    with pytest.raises(ToolError, match="The browser could not start"):
+        browse()
+    assert "Executable doesn't exist" in capsys.readouterr().out, "the detail stays in the log"
+
+
+def test_gemini_api_error_reports_only_the_status(monkeypatch, capsys):
+    from google.genai import errors as genai_errors
+
+    stub_gemini(monkeypatch, [genai_errors.ClientError(404, {"error": {"message": "model AIzaSECRET not found"}})])
+    body = client.post("/execute", json=TASK).json()
+
+    assert body["status"] == "failed"
+    assert body["error"] == "Gemini request failed (HTTP 404: unknown model; check GEMINI_MODEL)"
+    assert "AIzaSECRET" not in str(body)
+    assert "AIzaSECRET" in capsys.readouterr().out

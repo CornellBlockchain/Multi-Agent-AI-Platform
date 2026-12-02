@@ -228,6 +228,24 @@ async def block_private_requests(route) -> None:
         return
     await route.continue_()
 
+# The page's own content (a GitHub README, a docs article) rather than the
+# site's navigation: the first article/main element with real text in it.
+MAIN_CONTENT_JS = """() => {
+  for (const selector of ["article", "main", "[role=main]"]) {
+    for (const el of document.querySelectorAll(selector)) {
+      const text = (el.innerText || "").trim();
+      if (text.length >= 500) return text;
+    }
+  }
+  return "";
+}"""
+
+
+async def page_text(page) -> str:
+    main = (await page.evaluate(MAIN_CONTENT_JS) or "").strip()
+    return main or (await page.inner_text("body")).strip()
+
+
 async def playwright_browse(url: str) -> dict:
     """
     Open a page in headless Chromium and return its visible text
@@ -236,7 +254,11 @@ async def playwright_browse(url: str) -> dict:
     await check_public_url(url)
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        try:
+            browser = await p.chromium.launch(headless=True)
+        except PlaywrightError as e:
+            print(f"[error] playwright_browse: browser launch: {e}", flush=True)
+            raise ToolError("The browser could not start")
         try:
             # Service workers would skip the route check, and downloads have no text to read.
             page = await browser.new_page(accept_downloads=False, service_workers="block")
@@ -256,7 +278,7 @@ async def playwright_browse(url: str) -> dict:
                     raise ToolError(f"The page returned HTTP {response.status}")
 
                 title = (await page.title()).strip() or final_url
-                text = (await page.inner_text("body")).strip()
+                text = await page_text(page)
             except PlaywrightTimeoutError:
                 raise ToolError("The page took too long to load")
             except PlaywrightError:
@@ -279,103 +301,87 @@ async def playwright_browse(url: str) -> dict:
         "artifacts": [{"name": f"Page text: {title}", "content": text[:MAX_PAGE_CHARS]}],
     }
 
+# --- Code execution (the sandbox service) --------------------------------------
+# Programs run in the separate sandbox service (sandbox/app.py), which holds no
+# API keys: every run gets a fresh directory, its own unprivileged user,
+# memory/process/file limits and a time limit. The constants below mirror its
+# limits for the messages these tools write.
 CPP_COMPILE_TIMEOUT_S = 20
 CPP_RUN_TIMEOUT_S = 10
-# Backstop for a sandbox that hangs (slow daemon, stuck container); the
-# in-container timeouts above should always fire first.
-CPP_SANDBOX_TIMEOUT_S = CPP_COMPILE_TIMEOUT_S + CPP_RUN_TIMEOUT_S + 15
 MAX_CPP_OUTPUT_CHARS = 4_000
-CPP_MARKER = b"\n@@cpp "
+MAX_CODE_CHARS = 20_000
+SANDBOX_MARGIN_S = 15  # allowed on top of a program's own limits, for the request itself
 
-# Runs inside the container. The source arrives on stdin; compiler output goes
-# to stderr, program output (stdout and stderr) to stdout, and the last stderr
-# line reports both exit codes. Outputs go through files on the size-capped
-# /tmp so a program printing forever cannot flood this process.
-CPP_SCRIPT = f"""cat > /tmp/main.cpp
-timeout -k 1 {CPP_COMPILE_TIMEOUT_S} g++ -std=c++17 -O2 -o /tmp/main /tmp/main.cpp > /tmp/compile.txt 2>&1
-c=$?
-head -c {MAX_CPP_OUTPUT_CHARS + 1} /tmp/compile.txt >&2
-r=-1
-if [ $c -eq 0 ]; then
-  # The group's 2>/dev/null drops the shell's own "Segmentation fault" notice,
-  # which would otherwise land in the compiler output; the exit code keeps it.
-  {{ timeout -k 1 {CPP_RUN_TIMEOUT_S} /tmp/main < /dev/null > /tmp/out.txt 2>&1; r=$?; }} 2>/dev/null
-  head -c {MAX_CPP_OUTPUT_CHARS + 1} /tmp/out.txt
-fi
-printf '\\n@@cpp compile=%s run=%s\\n' "$c" "$r" >&2
-"""
 
-def clip_output(raw: bytes) -> tuple[str, bool]:
-    """Decode captured output, cut to MAX_CPP_OUTPUT_CHARS. Returns (text, truncated)."""
-    return raw[:MAX_CPP_OUTPUT_CHARS].decode("utf-8", errors="replace"), len(raw) > MAX_CPP_OUTPUT_CHARS
+async def sandbox_post(path: str, code: str, timeout_s: float) -> dict:
+    """Send a program to the sandbox service (SANDBOX_URL) and return its JSON answer."""
+    base = os.getenv("SANDBOX_URL", "").strip().rstrip("/")
+    if not base:
+        raise ToolError("Code execution is not configured (SANDBOX_URL is not set)")
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            r = await client.post(f"{base}{path}", json={"code": code})
+    except httpx.TimeoutException:
+        raise ToolError(f"The code sandbox did not answer within {timeout_s:.0f} s")
+    except httpx.HTTPError:
+        raise ToolError("The code sandbox is not reachable")
+    if r.status_code == 503:
+        raise ToolError("The code sandbox is busy; try again shortly")
+    if r.status_code == 422:
+        raise ToolError("The code sandbox refused the program (empty or too long)")
+    if r.status_code != 200:
+        raise ToolError(f"The code sandbox returned HTTP {r.status_code}")
+    try:
+        return r.json()
+    except ValueError:
+        raise ToolError("The code sandbox sent an answer that could not be read")
+
+
+OUT_OF_MEMORY = "Ran out of memory (the sandbox allows 256 MB)"
+MEMORY_ADVICE = ("The program needs less memory: the sandbox allows 256 MB in total. Allocate "
+                 "less data (768 floats take 3 KB, so about 40,000 such vectors fit), time "
+                 "smaller sizes and extrapolate larger ones, then run it again.")
+
+
+def out_of_memory(output: str, exit_code: int) -> bool:
+    """A program that hit the sandbox's memory cap (bad_alloc, MemoryError or a kill)."""
+    return exit_code == 137 or (exit_code != 0 and ("std::bad_alloc" in output or "MemoryError" in output))
+
 
 async def run_cpp(code: str) -> dict:
     """
-    Compile and run one C++17 program in a throwaway Docker container
-    No network, capped memory/cpu/processes, read-only except a small /tmp
+    Compile and run one C++17 program in the sandbox service
+    No stdin, time-limited, capped memory and processes, its own unprivileged user
     """
     if not code.strip():
         raise ToolError("No C++ code was given")
+    if len(code) > MAX_CODE_CHARS:
+        raise ToolError(f"Programs are limited to {MAX_CODE_CHARS} characters")
 
-    docker = os.getenv("DOCKER_BIN", "docker")
-    image = os.getenv("CPP_SANDBOX_IMAGE", "gcc:14")
-    name = f"cpp-{uuid.uuid4().hex[:12]}"
-    argv = [
-        docker, "run", "--rm", "-i", "--name", name, "--pull", "never",
-        "--network", "none", "--memory", "256m", "--cpus", "1", "--pids-limit", "64",
-        "--read-only", "--tmpfs", "/tmp:rw,exec,size=64m",
-        "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--user", "65534:65534",
-        image, "sh", "-c", CPP_SCRIPT,
-    ]
-
-    start = time.perf_counter()
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-    except OSError:
-        raise ToolError("Docker is not available, so C++ cannot be run here")
-
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(code.encode()), timeout=CPP_SANDBOX_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        # Killing the docker CLI leaves the container running; kill it by name.
-        killer = await asyncio.create_subprocess_exec(
-            docker, "kill", name, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        await killer.wait()
-        proc.kill()
-        await proc.wait()
-        raise ToolError(f"The C++ sandbox did not finish within {CPP_SANDBOX_TIMEOUT_S} s and was stopped")
-    seconds = time.perf_counter() - start
-
-    compiler_raw, found, status = err.rpartition(CPP_MARKER)
-    m = re.match(rb"compile=(\d+) run=(-?\d+)", status)
-    if not found or not m:
-        # Docker's own text is not ours to display; keep it in the log.
-        print(f"[error] run_cpp docker exit {proc.returncode}: {err.decode(errors='replace')[-500:]}", flush=True)
-        if b"Unable to find image" in err or b"No such image" in err:
-            raise ToolError(f"The C++ sandbox image {image} is not pulled (run: docker pull {image})")
-        raise ToolError(f"The C++ sandbox could not run the program (docker exit {proc.returncode})")
-
-    compile_code, run_code = int(m[1]), int(m[2])
-    compiler_out, compiler_cut = clip_output(compiler_raw)
-    program_out, program_cut = clip_output(out)
-    compiled = compile_code == 0
-    timed_out = run_code == 124  # what timeout(1) exits with when the limit hits
+    run = await sandbox_post("/cpp", code, CPP_COMPILE_TIMEOUT_S + CPP_RUN_TIMEOUT_S + SANDBOX_MARGIN_S)
+    compiled = run["compiled"]
+    compile_timed_out = run["compile_timed_out"]
+    timed_out = run["run_timed_out"]
+    run_code = run["run_exit"]
+    compiler_out, compiler_cut = run["compiler_output"], run["compiler_truncated"]
+    program_out, program_cut = run["program_output"], run["program_truncated"]
+    seconds = run["duration_ms"] / 1000
 
     if not compiled:
-        message = "Compilation timed out" if compile_code == 124 else "Compilation failed"
+        message = "Compilation timed out" if compile_timed_out else "Compilation failed"
         exit_text = "not run"
     elif timed_out:
         message = f"Program timed out after {CPP_RUN_TIMEOUT_S} s"
         exit_text = "none (timed out)"
+    elif out_of_memory(program_out, run_code):
+        message = OUT_OF_MEMORY
+        exit_text = str(run_code) + (f" (killed by signal {run_code - 128})" if run_code > 128 else "")
     else:
         message = f"Execution completed (exit {run_code})"
         exit_text = str(run_code) + (f" (killed by signal {run_code - 128})" if run_code > 128 else "")
 
     cut = f" (truncated to {MAX_CPP_OUTPUT_CHARS} chars)"
-    artifacts = []
+    artifacts = [{"name": "C++ program", "content": code}]
     if compiler_out.strip():
         artifacts.append({"name": "C++ compiler output", "content": compiler_out})
     if compiled and program_out:
@@ -384,11 +390,12 @@ async def run_cpp(code: str) -> dict:
         "message": message,
         "summary": (
             f"Compiled: {'yes' if compiled else 'no'}. Exit status: {exit_text}. "
-            f"Timed out: {'yes' if timed_out or compile_code == 124 else 'no'}. "
-            f"Duration: {seconds:.2f} s (container start, compile and run).\n\n"
+            f"Timed out: {'yes' if timed_out or compile_timed_out else 'no'}. "
+            f"Duration: {seconds:.2f} s (compile and run).\n\n"
             f"Compiler output{cut if compiler_cut else ''}:\n{compiler_out.strip() or '(none)'}\n\n"
             f"Program output{cut if program_cut else ''}:\n"
             + ((program_out or "(none)") if compiled else "(not run)")
+            + (f"\n\n{MEMORY_ADVICE}" if message == OUT_OF_MEMORY else "")
         ),
         "sources": [],
         "artifacts": artifacts,
@@ -467,99 +474,44 @@ async def duckdb_query(sql: str) -> dict:
         "artifacts": [{"name": f"Query result ({shown})", "content": out.getvalue()}],
     }
 
-PYTHON_IMAGE = "python:3.12-slim"
 PYTHON_TIMEOUT_S = 10
-DOCKER_START_S = 20  # allowed on top of PYTHON_TIMEOUT_S for the container to start
-MAX_CODE_CHARS = 20_000
 MAX_OUTPUT_CHARS = 4_000
 
-def sandbox_command(name: str) -> list[str]:
-    """docker run flags that keep the program away from the network, our files and our keys.
-    Nothing from our environment is passed in, so GEMINI_API_KEY and GITHUB_TOKEN never reach it."""
-    return [
-        "docker", "run", "--rm", "-i", "--name", name, "--pull", "never",
-        "--network", "none",
-        "--read-only", "--tmpfs", "/tmp:size=16m",
-        "--memory", "256m", "--memory-swap", "256m", "--cpus", "1", "--pids-limit", "64",
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--user", "65534:65534",
-        PYTHON_IMAGE,
-        "timeout", "-k", "2", str(PYTHON_TIMEOUT_S), "python", "-I", "-",
-    ]
 
-async def stop_container(proc, name: str) -> None:
-    """Killing the docker client does not stop the container, so remove it by name."""
-    if proc.returncode is None:
-        proc.kill()
-    rm = await asyncio.create_subprocess_exec(
-        "docker", "rm", "-f", name,
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-    )
-    await rm.wait()
-    await proc.wait()
+def clip(text: str, truncated: bool) -> str:
+    """The sandbox already cut long output; say so where it did."""
+    return text + f"\n... cut off at {MAX_OUTPUT_CHARS} characters" if truncated else text
 
-def clip(text: str) -> str:
-    if len(text) <= MAX_OUTPUT_CHARS:
-        return text
-    return text[:MAX_OUTPUT_CHARS] + f"\n... cut off at {MAX_OUTPUT_CHARS} characters"
 
 async def python_execution(code: str) -> dict:
     """
-    Run a Python program in a throwaway Docker container and return what it printed
-    Can adjust PYTHON_TIMEOUT_S and the limits in sandbox_command
+    Run a Python program in the sandbox service and return what it printed
+    Standard library only, no stdin, time-limited, its own unprivileged user
     """
     if not code.strip():
         raise ToolError("No Python code was given")
     if len(code) > MAX_CODE_CHARS:
         raise ToolError(f"Programs are limited to {MAX_CODE_CHARS} characters")
 
-    name = f"dev-agent-python-{uuid.uuid4().hex[:12]}"
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *sandbox_command(name),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError:
-        raise ToolError("Docker is not installed, so Python cannot run")
-
-    start = time.perf_counter()
-    try:
-        out, err = await asyncio.wait_for(
-            proc.communicate(code.encode()), timeout=PYTHON_TIMEOUT_S + DOCKER_START_S
-        )
-    except (TimeoutError, asyncio.CancelledError) as exc:
-        # Timed out, or the whole agent run was cancelled: never leave the container running.
-        await stop_container(proc, name)
-        if isinstance(exc, asyncio.CancelledError):
-            raise
-        raise ToolError("Docker did not finish in time")
-    ms = round((time.perf_counter() - start) * 1000)
-
-    stdout = out.decode(errors="replace")
-    stderr = err.decode(errors="replace")
-    exit_code = proc.returncode
-
-    if exit_code == 124:  # set by `timeout` inside the container
+    run = await sandbox_post("/python", code, PYTHON_TIMEOUT_S + SANDBOX_MARGIN_S)
+    if run["timed_out"]:
         raise ToolError(f"Execution timed out after {PYTHON_TIMEOUT_S} s")
-    if exit_code == 125:  # docker itself failed before the program started
-        if "No such image" in stderr:
-            raise ToolError(f"The {PYTHON_IMAGE} image is missing. Run: docker pull {PYTHON_IMAGE}")
-        if "daemon" in stderr or "docker API" in stderr:
-            raise ToolError("Docker is not running, so Python cannot run")
-        print(f"[error] python_execution {name}: docker exit 125: {stderr.strip()}", flush=True)
-        raise ToolError("Docker could not start the container")
+    exit_code, ms = run["exit_code"], run["duration_ms"]
+    stdout = clip(run["stdout"], run["stdout_truncated"])
+    stderr = clip(run["stderr"], run["stderr_truncated"])
 
     if exit_code == 0:
         message = "Execution completed (exit 0)"
-    elif exit_code == 137:
-        message = "Execution stopped (exit 137, usually over the 256 MB memory limit)"
+    elif out_of_memory(stderr, exit_code):
+        message = OUT_OF_MEMORY
     else:
         message = f"Execution completed (exit {exit_code})"
 
-    output = f"stdout:\n{clip(stdout) or '(empty)'}\n\nstderr:\n{clip(stderr) or '(empty)'}"
+    output = f"stdout:\n{stdout or '(empty)'}\n\nstderr:\n{stderr or '(empty)'}"
+    advice = f"\n\n{MEMORY_ADVICE}" if message == OUT_OF_MEMORY else ""
     return {
         "message": message,
-        "summary": f"Ran the program in an isolated container ({ms} ms). Exit code {exit_code}.\n\n{output}",
+        "summary": f"Ran the program in the isolated sandbox ({ms} ms). Exit code {exit_code}.\n\n{output}{advice}",
         "sources": [],
         "artifacts": [
             {"name": "Python program", "content": code},
@@ -574,9 +526,9 @@ TOOLS = {
     "repo_overview": {"fn": repo_overview, "start": "Inspecting repository"},
     "read_repo_file": {"fn": read_repo_file, "start": "Reading repository file"},
     "playwright_browse": {"fn": playwright_browse, "start": "Opening page"},
-    "run_cpp": {"fn": run_cpp, "start": "Compiling C++"},
+    "run_cpp": {"fn": run_cpp, "start": "Compiling C++", "limit": 3},
     "duckdb_query": {"fn": duckdb_query, "start": "Querying DuckDB"},
-    "python_execution": {"fn": python_execution, "start": "Running Python"},
+    "python_execution": {"fn": python_execution, "start": "Running Python", "limit": 3},
 }
 
 TOOL_DECLARATIONS = [
@@ -621,7 +573,8 @@ TOOL_DECLARATIONS = [
     types.FunctionDeclaration(
         name="playwright_browse",
         description="Open one public web page in a real browser, including pages built with "
-                    "JavaScript. Returns its title, final URL and visible text.",
+                    "JavaScript. Returns its title, final URL and main text (for a GitHub "
+                    "repository page, its README), e.g. a project's setup and usage docs.",
         parameters={
             "type": "OBJECT",
             "properties": {
@@ -636,9 +589,12 @@ TOOL_DECLARATIONS = [
     types.FunctionDeclaration(
         name="run_cpp",
         description="Compile and run one single-file C++17 program (g++ -O2) in an isolated "
-                    "sandbox: no network, no stdin, time-limited. Returns whether it compiled, "
-                    "compiler output, program output, exit status and duration. Use it to "
-                    "actually run code rather than guessing what it outputs.",
+                    "sandbox: no network, no stdin, 256 MB of memory and 10 s of run time. "
+                    "Returns whether it compiled, compiler output, program output, exit status "
+                    "and duration. Use it to actually run or time code rather than guessing. "
+                    "Memory is 256 MB in total: 768-dimension float vectors take 3 KB each, "
+                    "so allocate at most about 40,000 of them and extrapolate larger sizes. "
+                    "Print a small aligned table.",
         parameters={"type": "OBJECT", "properties": {
             "code": {"type": "STRING", "description": "complete C++ source with a main() function"},
         }, "required": ["code"]},
@@ -667,26 +623,45 @@ TOOL_DECLARATIONS = [
         name="python_execution",
         description="Run a short, self-contained Python 3.12 program and return its stdout, "
                     "stderr and exit code. It runs in an isolated container with no network, "
-                    "no files, only the standard library and a 10 second limit.",
+                    "no files, only the standard library, 256 MB of memory and a 10 second "
+                    "limit. Good for calculations and estimates; print a small aligned table.",
         parameters={"type": "OBJECT", "properties": {
             "code": {"type": "STRING", "description": "Complete Python program that prints its results"},
         }, "required": ["code"]},
     ),
 ]
 
+# Tools that cannot work without a setting. They are not offered to Gemini
+# while it is missing: every call would fail and show as a failed tool.
+REQUIRES = {
+    "github_search": "GITHUB_TOKEN",
+    "repo_overview": "GITHUB_TOKEN",
+    "read_repo_file": "GITHUB_TOKEN",
+    "python_execution": "SANDBOX_URL",
+    "run_cpp": "SANDBOX_URL",
+}
+
+
+def available_declarations() -> list:
+    """The tools Gemini may call right now (a missing setting leaves its tools out)."""
+    return [d for d in TOOL_DECLARATIONS if not (REQUIRES.get(d.name) and not os.getenv(REQUIRES[d.name]))]
+
+
 async def run_tool(name, args, ctx):
     """Run one tool call: one started event, then exactly one completed/failed event."""
     tool = TOOLS.get(name)
+    if tool is not None and "limit" in tool:
+        # Refused before any event: no tool runs, so the dashboard shows nothing.
+        calls = sum(e["type"] == "tool.started" and e["tool"] == name for e in ctx["events"])
+        if calls >= tool["limit"]:
+            return {"error": f"Limit of {tool['limit']} {name} calls reached for this task. "
+                             "Inspect a result you already have, or answer from what you found."}
     call_id = uuid.uuid4().hex
     emit(ctx, "tool.started", name, call_id, tool["start"] if tool else f"Running {name}")
     start = time.perf_counter()
     try:
         if tool is None:
             raise ToolError(f"Unknown tool '{name}'")
-        calls = sum(e["type"] == "tool.started" and e["tool"] == name for e in ctx["events"])
-        if calls > tool.get("limit", calls):
-            raise ToolError(f"Limit of {tool['limit']} {name} calls reached for this task. "
-                            "Inspect a result you already have, or answer from what you found.")
         result = await tool["fn"](**args)
     except Exception as e:
         ms = round((time.perf_counter() - start) * 1000)
