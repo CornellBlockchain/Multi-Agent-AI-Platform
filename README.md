@@ -35,8 +35,6 @@ A 53-second product video of a real demo run: the question being read and split,
 
 **[▶ Watch the demo video](video/multi-agent-ai-promo.mp4)**
 
-Group-photo backdrops for projectors: [16:9 (3840×2160)](docs/assets/backdrop/backdrop-16x9-3840x2160.png) · [16:10 (2560×1600)](docs/assets/backdrop/backdrop-16x10-2560x1600.png)
-
 ## How it works
 
 ```mermaid
@@ -70,7 +68,7 @@ Pick the level you need:
 | **1. Whole stack, no keys** (real tools, scripted LLM) | Docker | `docker compose -f docker-compose.yml -f docker-compose.fake-gemini.yml up --build` | http://localhost:8000 |
 | **2. Whole stack, real answers** | Docker + API keys | see below | http://localhost:8000 |
 
-Level 1 runs every real service and tool (course notes, Wikipedia, arXiv and its PDFs, the sandbox's Python and C++, DuckDB, the browser), so the dashboard's live activity and statistics behave exactly as in production. Only the LLM's words are scripted ([scripts/fake_gemini.py](scripts/fake_gemini.py)): whatever you type, it plays the [demo question](docs/PRESENTATION.md#the-demo-question), and the answer is built from the real tool output.
+Level 1 runs every real service and tool (course notes, Wikipedia, arXiv and its PDFs, the sandbox's Python and C++, DuckDB, the browser), so the dashboard's live activity and statistics behave exactly as in production. Only the LLM's words are scripted ([scripts/fake_gemini.py](scripts/fake_gemini.py)): whatever you type, it plays a built-in example question (semantic search over 1 million embeddings), and the answer is built from the real tool output.
 
 For level 2, with Docker running, from the repository root:
 
@@ -105,7 +103,6 @@ Stop the stack with `docker compose down`. To deploy, follow the [Akash guide](d
 | Developer agent | [agents/developer/README.md](agents/developer/README.md) · [Code sandbox](sandbox/README.md) |
 | Contracts, LLM calling convention, tool-event protocol | [shared/README.md](shared/README.md) |
 | Deployment on Akash | [deploy/README.md](deploy/README.md) |
-| Course roadmap and presentation script | [docs/PRESENTATION.md](docs/PRESENTATION.md) |
 
 Each service can also run on its own for development, and each has its own test suite ([shared checks](shared/README.md#development--checks)).
 
@@ -120,7 +117,7 @@ sandbox/            isolated Python and C++ execution
 shared/             contracts and helpers shared by every service
 deploy/             Akash deployment
 scripts/            setup, smoke test and the scripted LLM
-docs/               presentation guide, projector backdrops, README images
+docs/               README images and logos
 video/              the demo video
 ```
 

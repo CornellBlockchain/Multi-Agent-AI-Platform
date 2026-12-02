@@ -21,3 +21,7 @@ __pycache__/
 # Only the final demo video is tracked.
 /video/*
 !/video/multi-agent-ai-promo.mp4
+
+# Kept locally, not published: the course presentation guide and the event backdrops.
+/docs/PRESENTATION.md
+/docs/assets/backdrop/
