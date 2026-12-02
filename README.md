@@ -125,7 +125,7 @@ docs/               presentation guide, demo video, projector backdrops, README 
 
 ## Contributors
 
-**President:** Hrishabh Ayush · **Head of Engineering:** [Weitao Su](https://github.com/weitaosu)
+**President:** [Hrishabh Ayush](https://github.com/hrishabhayush) · **Head of Engineering:** [Weitao Su](https://github.com/weitaosu)
 
 **AI-research team**
 - [Zahin Tasnin](https://github.com/ZahinTasnin): Brave, course notes
